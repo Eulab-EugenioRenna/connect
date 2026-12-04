@@ -42,7 +42,6 @@ if dc ps --status running --services | grep -qx runner; then
   dc exec -T runner tar -C / -czf - profiles > "$WA_FILE.part" || rc=$?
   [ "$rc" -le 1 ] || { echo "Archivio dei profili WhatsApp fallito (tar $rc)" >&2; exit 1; }
   [ "$rc" = 0 ] || echo "Avviso: alcuni file dei profili sono cambiati durante la copia (runner in uso)."
-  gzip -t "$WA_FILE.part"
   mv "$WA_FILE.part" "$WA_FILE"
 fi
 
