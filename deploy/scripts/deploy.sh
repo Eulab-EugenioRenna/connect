@@ -22,9 +22,9 @@ done
 for key in EULAB_ADMIN_EMAIL CONNECT_BIND_IP; do
   grep -Eq "^$key=.+" "$ENV_FILE" || { echo "Variabile obbligatoria vuota: $key" >&2; exit 1; }
 done
-# INGRESS_TRUSTED_CIDR: sorgente ammessa all'ingresso (cloudflared). NPM_TRUSTED_CIDR è il nome precedente, ancora accettato.
+# INGRESS_TRUSTED_CIDR: sorgenti ammesse all'ingresso (cloudflared), uno o più IP/CIDR separati da virgola. NPM_TRUSTED_CIDR è il nome precedente, ancora accettato.
 grep -Eq '^(INGRESS|NPM)_TRUSTED_CIDR=.+' "$ENV_FILE" || { echo "Variabile obbligatoria vuota: INGRESS_TRUSTED_CIDR" >&2; exit 1; }
-grep -Eq '^(INGRESS|NPM)_TRUSTED_CIDR=(0\.0\.0\.0/0|::/0)$' "$ENV_FILE" && { echo "INGRESS_TRUSTED_CIDR troppo aperto" >&2; exit 1; }
+grep -Eq '^(INGRESS|NPM)_TRUSTED_CIDR=(.*,)?(0\.0\.0\.0/0|::/0)(,.*)?$' "$ENV_FILE" && { echo "INGRESS_TRUSTED_CIDR troppo aperto" >&2; exit 1; }
 
 export CONNECT_IMAGE_TAG="$TAG"
 dc() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }

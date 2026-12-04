@@ -8,7 +8,7 @@ limit_req_zone $binary_remote_addr zone=connect:10m rate=15r/s;
 server {
  listen 80 default_server;
  server_name connect.eulab.cloud;
- allow ${INGRESS_TRUSTED_CIDR};
+ include /etc/nginx/ingress-allow.conf; # da INGRESS_TRUSTED_CIDR (infra/production/ingress-allow.sh)
  allow 127.0.0.1; # health check di deploy/scripts/deploy.sh dentro il container
  deny all;
  root /usr/share/nginx/html;
@@ -43,7 +43,7 @@ server {
 server {
  listen 80;
  server_name auth.eulab.cloud;
- allow ${INGRESS_TRUSTED_CIDR};
+ include /etc/nginx/ingress-allow.conf; # da INGRESS_TRUSTED_CIDR (infra/production/ingress-allow.sh)
  allow 127.0.0.1; # health check di deploy/scripts/deploy.sh dentro il container
  deny all;
  add_header X-Content-Type-Options nosniff always;

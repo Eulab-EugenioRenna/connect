@@ -87,4 +87,5 @@ COPY infra/nginx.conf /etc/nginx/conf.d/default.conf
 FROM nginx:1.28.0-alpine AS web-production
 COPY --from=web-build /connect/dist/web /usr/share/nginx/html/admin
 COPY infra/production/nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY --chmod=755 infra/production/ingress-allow.sh /docker-entrypoint.d/15-ingress-allow.sh
 COPY infra/production/web-config.js /usr/share/nginx/html/admin/config.js

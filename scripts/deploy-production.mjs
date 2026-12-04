@@ -19,7 +19,7 @@ assert.equal(env.PUBLIC_OIDC_ISSUER,env.PUBLIC_KEYCLOAK_URL+'/sso/realms/eulab',
 assert(isIP(env.CONNECT_BIND_IP),'CONNECT_BIND_IP deve essere un indirizzo IP');
 assert(Number(env.CONNECT_HTTP_PORT)>=1&&Number(env.CONNECT_HTTP_PORT)<=65535,'CONNECT_HTTP_PORT non valido');
 const ingressCidr=env.INGRESS_TRUSTED_CIDR||env.NPM_TRUSTED_CIDR; // NPM_TRUSTED_CIDR: nome precedente
-assert(ingressCidr&&ingressCidr!=='0.0.0.0/0'&&ingressCidr!=='::/0','Limitare INGRESS_TRUSTED_CIDR alla sorgente ingress');
+assert(ingressCidr&&!ingressCidr.split(',').some(v=>['0.0.0.0/0','::/0',''].includes(v.trim())),'Limitare INGRESS_TRUSTED_CIDR alla sorgente ingress');
 if(!localIngress)assert(!['127.0.0.1','::1','0.0.0.0','::'].includes(env.CONNECT_BIND_IP),'Impostare IP privato Connect, oppure --local-ingress per un proxy sulla stessa macchina');
 const base=['compose','--env-file',file,'-f','compose.yaml','-f','infra/compose.production.yaml'];
 function run(args,capture=false){const r=spawnSync('docker',args,{stdio:capture?'pipe':'inherit',encoding:'utf8',maxBuffer:8*1024*1024});if(r.status!==0)throw new Error('Comando Docker fallito: '+args.filter(v=>!v.includes('PASSWORD')).join(' '));return r.stdout;}

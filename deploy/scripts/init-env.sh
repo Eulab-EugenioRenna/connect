@@ -1,6 +1,6 @@
 #!/bin/sh
 # Crea /srv/connect/.env.production con segreti nuovi generati sul server (mai stampati).
-# Non sovrascrive un file esistente. Uso: deploy/scripts/init-env.sh <ip-connect> <cidr-ingresso> <email-admin>
+# Non sovrascrive un file esistente. Uso: deploy/scripts/init-env.sh <ip-connect> <cidr-ingresso[,cidr...]> <email-admin>
 set -eu
 ENV_FILE="${CONNECT_ENV_FILE:-/srv/connect/.env.production}"
 IP="${1:?IP privato di Connect}"; CIDR="${2:?IP/CIDR di chi inoltra a Connect (cloudflared)}"; EMAIL="${3:?email amministratore}"
