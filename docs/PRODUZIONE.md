@@ -1,6 +1,6 @@
 # Produzione: connect.eulab.cloud e auth.eulab.cloud
 
-Deploy con il profilo P1 del modello EULAB (§14): immagini runtime su GHCR costruite da GitHub Actions, nessun sorgente né build sul server. Server: container Proxmox LXC 123 `connect` (192.168.2.228), ingresso da Cloudflare Tunnel (cloudflared), che inoltra direttamente a Connect senza Nginx Proxy Manager.
+Deploy con il profilo P1 del modello EULAB (§14): immagini runtime su GHCR costruite da GitHub Actions, nessun sorgente né build sul server. Server: container Proxmox LXC 123 `connect` (192.168.2.228), ingresso da Cloudflare Tunnel (cloudflared su 192.168.2.14), che inoltra direttamente a Connect senza Nginx Proxy Manager.
 
 ## Indirizzi
 
@@ -31,7 +31,7 @@ Quando saranno noti i server, configurare in `.env.production`:
 
 - `CONNECT_BIND_IP`: l’IP privato/VPN del server Connect su cui esporre l’ingresso.
 - `CONNECT_HTTP_PORT`: porta da usare come destinazione nel tunnel, predefinita `8088`.
-- `INGRESS_TRUSTED_CIDR`: IP sorgente o CIDR con cui cloudflared raggiunge Connect. L’ingresso risponde 403 a ogni altra sorgente. Accetta un solo valore; `0.0.0.0/0` è rifiutato da `deploy.sh`. Il nome precedente `NPM_TRUSTED_CIDR` è ancora accettato se quello nuovo manca.
+- `INGRESS_TRUSTED_CIDR`: IP sorgente o CIDR con cui cloudflared raggiunge Connect (in produzione `192.168.2.14/32`). L’ingresso risponde 403 a ogni altra sorgente. Accetta un solo valore; `0.0.0.0/0` è rifiutato da `deploy.sh`. Il nome precedente `NPM_TRUSTED_CIDR` è ancora accettato se quello nuovo manca.
 
 Se dopo un cambio di ingresso tutte le pagine rispondono `403 Forbidden` con firma `nginx`, la sorgente non coincide con `INGRESS_TRUSTED_CIDR`: l’IP reale è il primo campo delle righe 403 in `docker compose logs web` (il gateway del bridge Docker se cloudflared gira in un container sulla stessa macchina). Dopo la correzione ricreare il solo servizio `web`.
 
