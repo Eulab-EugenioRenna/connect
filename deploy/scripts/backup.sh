@@ -36,7 +36,13 @@ dc exec -T postgres pg_restore --list < "$DB_FILE" > /dev/null
 
 if dc ps --status running --services | grep -qx runner; then
   echo "Archivio dei profili WhatsApp in $WA_FILE"
-  dc exec -T runner tar -C / -czf - profiles > "$WA_FILE.part"
+  # Il runner è acceso e Chrome scrive nei profili: tar esce con 1 ("file changed as we read it")
+  # ma l'archivio è completo. Solo da 2 in su è un errore vero e il deploy deve fermarsi.
+  rc=0
+  dc exec -T runner tar -C / -czf - profiles > "$WA_FILE.part" || rc=$?
+  [ "$rc" -le 1 ] || { echo "Archivio dei profili WhatsApp fallito (tar $rc)" >&2; exit 1; }
+  [ "$rc" = 0 ] || echo "Avviso: alcuni file dei profili sono cambiati durante la copia (runner in uso)."
+  gzip -t "$WA_FILE.part"
   mv "$WA_FILE.part" "$WA_FILE"
 fi
 
