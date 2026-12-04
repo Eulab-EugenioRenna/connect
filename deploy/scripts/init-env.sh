@@ -1,9 +1,9 @@
 #!/bin/sh
 # Crea /srv/connect/.env.production con segreti nuovi generati sul server (mai stampati).
-# Non sovrascrive un file esistente. Uso: deploy/scripts/init-env.sh <ip-connect> <cidr-npm> <email-admin>
+# Non sovrascrive un file esistente. Uso: deploy/scripts/init-env.sh <ip-connect> <cidr-ingresso[,cidr...]> <email-admin>
 set -eu
 ENV_FILE="${CONNECT_ENV_FILE:-/srv/connect/.env.production}"
-IP="${1:?IP privato di Connect}"; CIDR="${2:?IP/CIDR di Nginx Proxy Manager}"; EMAIL="${3:?email amministratore}"
+IP="${1:?IP privato di Connect}"; CIDR="${2:?IP/CIDR di chi inoltra a Connect (cloudflared)}"; EMAIL="${3:?email amministratore}"
 [ -e "$ENV_FILE" ] && { echo "$ENV_FILE esiste già: non lo tocco." >&2; exit 0; }
 mkdir -p "$(dirname "$ENV_FILE")"; chmod 700 "$(dirname "$ENV_FILE")"
 s() { openssl rand -hex 32; }
@@ -24,7 +24,7 @@ EULAB_ADMIN_PASSWORD=$(s)
 ONBOARDING_PASSWORD_TTL_SECONDS=86400
 CONNECT_BIND_IP=$IP
 CONNECT_HTTP_PORT=8088
-NPM_TRUSTED_CIDR=$CIDR
+INGRESS_TRUSTED_CIDR=$CIDR
 RUNNER_CAPACITY=10
 SMTP_HOST=
 SMTP_PORT=587

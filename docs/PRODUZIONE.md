@@ -1,6 +1,6 @@
 # Produzione: connect.eulab.cloud e auth.eulab.cloud
 
-Deploy con il profilo P1 del modello EULAB (§14): immagini runtime su GHCR costruite da GitHub Actions, nessun sorgente né build sul server. Server: container Proxmox LXC 123 `connect` (192.168.2.228), ingresso da Nginx Proxy Manager (LXC 103, 192.168.2.49).
+Deploy con il profilo P1 del modello EULAB (§14): immagini runtime su GHCR costruite da GitHub Actions, nessun sorgente né build sul server. Server: container Proxmox LXC 123 `connect` (192.168.2.228), ingresso da Cloudflare Tunnel (cloudflared su 192.168.2.14), che inoltra direttamente a Connect; resta ammesso anche Nginx Proxy Manager (LXC 103, 192.168.2.49).
 
 ## Indirizzi
 
@@ -17,25 +17,27 @@ La console di amministrazione di Keycloak (`/sso/admin/`) non è pubblica: Conne
 ## Deploy (profilo P1)
 
 - `deploy/compose.production.yml`: solo immagini `ghcr.io/eulab-eugeniorenna/connect-{api,bootstrap,migrate,runner,web,keycloak}:<commit>`. Realm, tema e `config.js` sono dentro le immagini.
-- `/srv/connect/.env.production` (600) si crea sul server con `deploy/scripts/init-env.sh <ip> <cidr-npm> <email-admin>`: i segreti nascono lì e non vengono stampati. Conservare a parte `DATA_ENCRYPTION_KEY`.
+- `/srv/connect/.env.production` (600) si crea sul server con `deploy/scripts/init-env.sh <ip> <cidr-ingresso[,cidr...]> <email-admin>`: i segreti nascono lì e non vengono stampati. Conservare a parte `DATA_ENCRYPTION_KEY`.
 - `deploy/scripts/deploy.sh <commit>`: controlli sul file ambiente, pull, backup (`backup.sh`: dump del database con lo schema Keycloak e profili WhatsApp), avvio, controllo di salute interno su `/admin/`, `/v1/health` e discovery OIDC.
 - `.github/workflows/deploy.yml`: su `main` costruisce le immagini; il job `production` gira sul runner self-hosted `connect-production` dopo l'approvazione nell'environment `production`, ed è spento finché `CONNECT_DEPLOY_ENABLED` non vale `true`. Ritorno indietro: `workflow_dispatch` con il tag precedente (`/srv/connect/previous-tag`).
 
 Le sezioni che seguono descrivono la preparazione storica dal pacchetto sorgente: il percorso corrente è quello sopra.
 
-## Ingresso esistente: Cloudflare Tunnel e NPM remoto
+## Ingresso: Cloudflare Tunnel
 
-Non viene installato Caddy né un altro servizio di certificati. Il percorso previsto è Cloudflare Tunnel → Nginx Proxy Manager esistente → IP privato del server Connect, porta configurata. Il container web di Connect espone l’unico ingresso HTTP interno e smista `/admin/`, `/sso/` e `/v1/`; non occorrono regole di percorso aggiuntive in NPM. `/` e `/admin` reindirizzano a `/admin/`.
+Non viene installato Caddy né un altro servizio di certificati. Il percorso è Cloudflare Tunnel (cloudflared) → IP privato del server Connect, porta configurata. Il container web di Connect espone l’unico ingresso HTTP interno e smista `/admin/`, `/sso/` e `/v1/`; non occorrono regole di percorso aggiuntive nel tunnel. `/` e `/admin` reindirizzano a `/admin/`.
 
 Quando saranno noti i server, configurare in `.env.production`:
 
 - `CONNECT_BIND_IP`: l’IP privato/VPN del server Connect su cui esporre l’ingresso.
-- `CONNECT_HTTP_PORT`: porta da impostare nel Proxy Host NPM, predefinita `8088`.
-- `NPM_TRUSTED_CIDR`: IP sorgente o CIDR del server NPM remoto. L’ingresso rifiuta le altre sorgenti.
+- `CONNECT_HTTP_PORT`: porta da usare come destinazione nel tunnel, predefinita `8088`.
+- `INGRESS_TRUSTED_CIDR`: IP sorgenti o CIDR ammessi all’ingresso, separati da virgola. In produzione `192.168.2.14/32,192.168.2.49/32`: cloudflared e Nginx Proxy Manager (LXC 103). L’ingresso risponde 403 a ogni altra sorgente. `0.0.0.0/0` è rifiutato da `deploy.sh` e dal container, che non parte con un valore non valido. Il nome precedente `NPM_TRUSTED_CIDR` è ancora accettato se quello nuovo manca.
 
-I valori iniziali limitati a loopback sono intenzionali: vanno sostituiti con gli IP reali prima dell’avvio remoto. Tra NPM e Connect serve connettività privata/VPN o un canale protetto equivalente; non pubblicare l’origine HTTP indiscriminatamente su Internet.
+Se dopo un cambio di ingresso tutte le pagine rispondono `403 Forbidden` con firma `nginx`, la sorgente non coincide con `INGRESS_TRUSTED_CIDR`: l’IP reale è il primo campo delle righe 403 in `docker compose logs web` (il gateway del bridge Docker se cloudflared gira in un container sulla stessa macchina). Dopo la correzione ricreare il solo servizio `web`.
 
-In NPM il Proxy Host `auth.eulab.cloud` inoltra via HTTP a `CONNECT_BIND_IP:CONNECT_HTTP_PORT`, mantenendo l’host pubblico. Il tunnel Cloudflare esistente inoltra questo hostname a NPM secondo la sua configurazione attuale. TLS, certificati e tunnel rimangono gestiti dall’infrastruttura già presente.
+I valori iniziali limitati a loopback sono intenzionali: vanno sostituiti con gli IP reali prima dell’avvio remoto. Tra cloudflared e Connect serve connettività privata/VPN o un canale protetto equivalente; non pubblicare l’origine HTTP indiscriminatamente su Internet.
+
+Nel tunnel gli hostname pubblici `connect.eulab.cloud` e `auth.eulab.cloud` inoltrano entrambi via HTTP a `CONNECT_BIND_IP:CONNECT_HTTP_PORT`, mantenendo l’host pubblico (non impostare `httpHostHeader`: l’ingresso distingue i due siti dall’host). TLS e certificati rimangono gestiti da Cloudflare.
 
 Il gateway imposta l’origine HTTPS pubblica per Keycloak e conserva il prefisso `/sso/`. Keycloak usa un’immagine ottimizzata con `start --optimized`, senza pubblicare direttamente la porta `8080`. PostgreSQL e Redis rimangono interni. Riferimenti: [proxy Keycloak](https://www.keycloak.org/server/reverseproxy), [immagine ottimizzata](https://www.keycloak.org/server/containers).
 
@@ -54,7 +56,7 @@ La build web produzione usa il target `web-production`, con asset, configurazion
 
 ## Comandi futuri sul server, da eseguire solo al momento del deploy
 
-Prima del primo avvio compilare gli IP sopra e configurare NPM/tunnel. Non copiare dati QA, account di prova o file `pairing.local.php` nei siti di produzione.
+Prima del primo avvio compilare gli IP sopra e configurare il tunnel. Non copiare dati QA, account di prova o file `pairing.local.php` nei siti di produzione.
 
 ```sh
 docker compose -f compose.yaml -f infra/compose.production.yaml --env-file .env.production up -d --build
