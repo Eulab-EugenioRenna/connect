@@ -28,7 +28,7 @@ for(const [file,production] of [['.env',false],['.env.production',true]]){
   assert(services.keycloak.command.includes('--optimized'));
   assert.equal(services.api.environment.OIDC_ISSUER,env.PUBLIC_OIDC_ISSUER);
   assert.equal(new URL(env.PUBLIC_OIDC_ISSUER).protocol,'https:');
-  if(env.CONNECT_BIND_IP==='127.0.0.1'||env.NPM_TRUSTED_CIDR==='127.0.0.1/32')console.log(`${file}: IP Connect/NPM ancora da impostare per il deploy remoto.`);
+  if(env.CONNECT_BIND_IP==='127.0.0.1'||(env.INGRESS_TRUSTED_CIDR||env.NPM_TRUSTED_CIDR)==='127.0.0.1/32')console.log(`${file}: IP Connect/ingresso ancora da impostare per il deploy remoto.`);
  }
  console.log(`${file}: chiavi, permessi, Compose e inoltro SMTP OK; SMTP ${env.SMTP_HOST&&env.SMTP_FROM?'compilato (trasporto non collaudato)':'da compilare'}.`);
 }

@@ -1,5 +1,5 @@
 map $http_upgrade $connection_upgrade { default upgrade; '' close; }
-# Upstream for the existing Cloudflare Tunnel → Nginx Proxy Manager.
+# Upstream for the Cloudflare Tunnel (cloudflared connects here directly).
 # No public TLS listener: HTTPS terminates in the existing ingress.
 # Two public hosts on the same internal port:
 #  - connect.eulab.cloud: panel /admin/ and API/SDK /v1/
@@ -8,7 +8,7 @@ limit_req_zone $binary_remote_addr zone=connect:10m rate=15r/s;
 server {
  listen 80 default_server;
  server_name connect.eulab.cloud;
- allow ${NPM_TRUSTED_CIDR};
+ allow ${INGRESS_TRUSTED_CIDR};
  allow 127.0.0.1; # health check di deploy/scripts/deploy.sh dentro il container
  deny all;
  root /usr/share/nginx/html;
@@ -43,7 +43,7 @@ server {
 server {
  listen 80;
  server_name auth.eulab.cloud;
- allow ${NPM_TRUSTED_CIDR};
+ allow ${INGRESS_TRUSTED_CIDR};
  allow 127.0.0.1; # health check di deploy/scripts/deploy.sh dentro il container
  deny all;
  add_header X-Content-Type-Options nosniff always;

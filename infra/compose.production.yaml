@@ -44,6 +44,7 @@ services:
   ports: !override
    - ${CONNECT_BIND_IP:?Imposta IP privato Connect}:${CONNECT_HTTP_PORT:-8088}:80
   environment:
-   NPM_TRUSTED_CIDR: ${NPM_TRUSTED_CIDR:?Imposta IP o CIDR del server NPM}
+   # NPM_TRUSTED_CIDR: nome precedente, ancora accettato.
+   INGRESS_TRUSTED_CIDR: ${INGRESS_TRUSTED_CIDR:-${NPM_TRUSTED_CIDR:?Imposta IP o CIDR di chi inoltra a Connect (cloudflared)}}
   volumes: !override
    - ./infra/production/web-config.js:/usr/share/nginx/html/admin/config.js:ro

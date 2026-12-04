@@ -111,7 +111,7 @@ I test automatici usano PostgreSQL WASM (PGlite) con lo schema SQL reale e le AP
 
 ## Produzione predisposta
 
-Dominio `https://auth.eulab.cloud`, pannello `/admin/`, SSO `/sso/`. Ingresso attraverso Cloudflare Tunnel e Nginx Proxy Manager esistenti, con NPM su un altro server. Nessun deploy eseguito. Vedi [configurazione produzione](docs/PRODUZIONE.md) e [integrazione di un’app esistente](docs/APP-ESISTENTE-CONNECT.md).
+Dominio `https://auth.eulab.cloud`, pannello `/admin/`, SSO `/sso/`. Ingresso attraverso Cloudflare Tunnel (cloudflared), che inoltra direttamente al container web di Connect. Nessun deploy eseguito. Vedi [configurazione produzione](docs/PRODUZIONE.md) e [integrazione di un’app esistente](docs/APP-ESISTENTE-CONNECT.md).
 
 ## Ambienti e comandi
 

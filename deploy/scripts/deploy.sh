@@ -19,10 +19,12 @@ for key in POSTGRES_PASSWORD REDIS_PASSWORD DATA_ENCRYPTION_KEY MIGRATION_ENCRYP
   OIDC_IDENTITY_ADMIN_SECRET KEYCLOAK_ADMIN_PASSWORD EULAB_ADMIN_PASSWORD; do
   grep -Eq "^$key=[0-9a-f]{64}$" "$ENV_FILE" || { echo "$key: serve un segreto casuale di 32 byte in esadecimale" >&2; exit 1; }
 done
-for key in EULAB_ADMIN_EMAIL CONNECT_BIND_IP NPM_TRUSTED_CIDR; do
+for key in EULAB_ADMIN_EMAIL CONNECT_BIND_IP; do
   grep -Eq "^$key=.+" "$ENV_FILE" || { echo "Variabile obbligatoria vuota: $key" >&2; exit 1; }
 done
-grep -Eq '^NPM_TRUSTED_CIDR=(0\.0\.0\.0/0|::/0)$' "$ENV_FILE" && { echo "NPM_TRUSTED_CIDR troppo aperto" >&2; exit 1; }
+# INGRESS_TRUSTED_CIDR: sorgente ammessa all'ingresso (cloudflared). NPM_TRUSTED_CIDR è il nome precedente, ancora accettato.
+grep -Eq '^(INGRESS|NPM)_TRUSTED_CIDR=.+' "$ENV_FILE" || { echo "Variabile obbligatoria vuota: INGRESS_TRUSTED_CIDR" >&2; exit 1; }
+grep -Eq '^(INGRESS|NPM)_TRUSTED_CIDR=(0\.0\.0\.0/0|::/0)$' "$ENV_FILE" && { echo "INGRESS_TRUSTED_CIDR troppo aperto" >&2; exit 1; }
 
 export CONNECT_IMAGE_TAG="$TAG"
 dc() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
