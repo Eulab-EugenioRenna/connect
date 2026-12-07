@@ -1,6 +1,6 @@
-# Automazioni server — 0.12.0
+# Automazioni server — dalla 0.12.0 (pubblicate; correnti nella 0.14.0)
 
-Richiede Connect con schema **015** e API/runner aggiornati insieme. Contratto aggiuntivo: invii manuali, delega bot e `verifyWebhook` mantengono le firme esistenti. Nessuna pubblicazione npm implicita.
+Richiede Connect con schema **015** e API/runner aggiornati insieme. Contratto aggiuntivo: invii manuali, delega bot e `verifyWebhook` mantengono le firme esistenti. Pubblicate su npm con la 0.12.0 e incluse nella 0.14.0.
 
 ## Autorizzazione e credenziali
 

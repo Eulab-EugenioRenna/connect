@@ -1,0 +1,18 @@
+# Changelog `@eulab/connect`
+
+Versione pubblicata su npm (`latest`): **0.14.0**. Le note delle versioni precedenti restano com'erano.
+
+## 0.14.0 (tag `sdk-v0.14.0`, 26/11/2026)
+- Invio WhatsApp verificato sul telefono, fino a 6 tentativi automatici; esiti finali `sent`, `failed` (`not_on_whatsapp`, `not_sent`, `provider_rejected`), `uncertain`.
+- Nuovi: `whatsapp.outboxItem(outboxId)`, `whatsapp.cancelMessage(outboxId)`.
+- Storico WhatsApp per licenza e numero (`sync_mode: 'full' | 'update'`). Rimosso `deleteArchive`. Migrazioni Connect 017 e 018.
+
+## 0.13.0 (tag `sdk-v0.13.0`, 26/11/2026)
+- Collegamento WhatsApp con numero di telefono: `whatsapp.connect({phone})`, `whatsapp.qr(id).linkCode`.
+
+## 0.12.0 (tag `sdk-v0.12.0`, 22/11/2026)
+- Prima versione stabile della linea 0.12 (contenuto della 0.12.0-rc.2). Automazioni server, ritiro del singolo comando, account delegati (0.11.0), risposte non JSON dei proxy come messaggi chiari. Schema Connect 015.
+
+## 0.11.0 e precedenti
+- 0.11.0: `application.team.createUser`, recupero password delegato (candidata, poi inclusa nella 0.12.0).
+- 0.10.0: `@eulab/connect/application` (facciata applicativa). 0.9.0: onboarding source e API `/v1/team`. 0.8.x: prime distribuzioni.

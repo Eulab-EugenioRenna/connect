@@ -1,11 +1,25 @@
-### Novità 0.12.0
+### Versione corrente: 0.14.0
+
+`@eulab/connect@0.14.0` è la versione pubblicata su npm (`latest`, tag `sdk-v0.14.0`). Si installa con `npm install @eulab/connect`; l'installazione da tarball locale non serve più. Richiede un Connect con migrazioni fino alla **018**.
+
+### Novità 0.14.0
+
+- Invio WhatsApp verificato sul telefono, con tentativi automatici e stati finali espliciti (`outbox()` con `state`, `attempts`, `error`).
+- `whatsapp.outboxItem(outboxId)`: lettura del singolo messaggio. `whatsapp.cancelMessage(outboxId)`: annullo di un messaggio non ancora partito.
+- Storico WhatsApp per licenza e numero (`sync_mode: 'full' | 'update'`). **Rimosso** `deleteArchive`: lo storico si elimina solo eliminando la licenza; `deleteConnection` scollega e conserva lo storico.
+
+### Novità 0.13.0
+
+- Collegamento WhatsApp con numero di telefono: `whatsapp.connect({phone})`, codice di 8 caratteri in `whatsapp.qr(id).linkCode`.
+
+### Novità 0.12.0 (nota storica)
 
 - Prima versione stabile della linea 0.12 (contenuto della 0.12.0-rc.2 provata in ALORA).
 - Client browser: le risposte non JSON dei proxy (502/503/504) diventano messaggi chiari invece di errori di parsing.
 
-## Automazioni server 0.12.0
+## Automazioni server (dalla 0.12.0)
 
-Delega revocabile, invio/stato e ritiro idempotente del singolo comando sulla stessa outbox, webhook recuperabili: [contratto API/SDK](./AUTOMATIONS.md). Richiede schema Connect 015; candidato locale, non pubblicato. Le credenziali restano nel backend; le API manuali e bot esistenti restano disponibili.
+Delega revocabile, invio/stato e ritiro idempotente del singolo comando sulla stessa outbox, webhook recuperabili: [contratto API/SDK](./AUTOMATIONS.md). Richiede schema Connect 015; pubblicato con la 0.12.0 e incluso nella 0.14.0. Le credenziali restano nel backend; le API manuali e bot esistenti restano disponibili.
 
 ## Facciata applicativa 0.10.0
 
@@ -75,7 +89,7 @@ if (lookup.status === 'not_found') {
 
 Le API `/v1/team` sono esposte da `teamOverview`, `teamUsers`, `teamRoles`, `teamFunctions`, `createTeamRole`, `updateTeamRole`, `deleteTeamRole`, `setTeamUserRoles`, `revokeTeamUser` e `restoreTeamUser`. Cliente e applicazione derivano dall’installazione autenticata; ogni assegnazione resta limitata a funzioni attive, licenziate e presenti nella delega del chiamante. Le operazioni di modifica richiedono `team.manage` nella delega effettiva.
 
-### Candidata 0.11.0: creazione account delegata
+### Creazione account delegata (introdotta nella 0.11.0, inclusa dalla 0.12.0)
 
 La facciata server espone `application.team.createUser(sessionId, {localUser, roleIds, initialPassword?})`. Il consumer fornisce un profilo con ID locale già persistito; lo SDK ricava sorgente/azienda dalla sessione e configura il mirror completo senza esporre credenziali nel browser. Servono API aggiornata, migrazione 014, bootstrap provider e `team.manage` effettivo. Errori di business tipizzati conservano la sessione; esiti incerti richiedono verifica e azione esplicita sullo stesso ID. Vedi `INTEGRATION.md` e la consegna `docs/DELEGATED-ACCOUNTS-STEP-5.md` nel repository. Il metodo non è disponibile nella distribuzione 0.10.0.
 

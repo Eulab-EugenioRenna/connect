@@ -1,11 +1,15 @@
-# Integrazione server Connect SDK 0.10.0
+# Integrazione server Connect SDK
+
+Versione pubblicata: **0.14.0** (npm `latest`, tag `sdk-v0.14.0`). Questa guida nasce con la 0.10.0 e conserva le sezioni storiche; dove una sezione cita una candidata o un tarball locale, vale la versione npm 0.14.0, che include tutto (0.11 account delegati, 0.12 automazioni, 0.13 collegamento con numero, 0.14 invio verificato e storico per numero). Le funzioni WhatsApp 0.13/0.14 sono descritte nel [README](./README.md).
+
+## Facciata applicativa (0.10.0)
 
 Nuova esportazione `@eulab/connect/application`, indipendente da Nest/Angular. `ConnectServer`, `ConnectBrowser`, `ConnectOnboardingSource` e le API `/v1/team` della 0.9.0 restano disponibili. Il nuovo modulo compone questi servizi e OIDC; nessuna dipendenza da Prisma, ALORA, profili aziendali o browser storage. Node >=22, dipendenza runtime `jose`; per lo store pronto installare `pg`.
 
 ## Installazione e prerequisiti
 
 ```sh
-npm install /percorso/eulab-connect-0.10.0.tgz pg
+npm install @eulab/connect pg
 ```
 
 Per presentare la prima pratica **non servono applicazione, sorgente approvata, licenza o client OIDC**. Un amministratore Connect emette una credenziale tecnica da **Attivazioni e migrazioni**, oppure `POST /v1/onboarding/presenters`: nome, deploymentIdentity stabile, scadenza; origini/app verificate sono attestazioni amministrative opzionali. Consegnare ID e segreto una sola volta al backend consumer mediante il proprio secret manager. Non usare credenziali Admin EULAB nel consumer.
@@ -175,13 +179,13 @@ L’issuer canonico resta quello approvato: URL di autorizzazione nel browser, c
 
 Correzione del 24 ottobre adottata per il problema di raggiungibilità rilevato in ALORA dopo la migrazione. Compilazione/pacchetto aggiornati; il login end-to-end viene riprovato dall’utente, non è dichiarato collaudato da questa modifica.
 
-## Candidata 0.11.0 — account squadra
+## Account squadra (0.11.0, inclusi dalla 0.12.0)
 
-La candidata aggiunge `application.team.createUser(sessionId, input)`, usando la stessa istanza e la sessione backend già approvata. L'input contiene il profilo locale persistito (`localUserId`, email, nome/cognome, ruolo operativo e permessi), i `roleIds` esplicitamente scelti e una password iniziale facoltativa. Sorgente e azienda locale derivano dalla configurazione/sessione; lo username è generato se omesso. Non aggiungere un signup parallelo o chiamate amministrative nel browser.
+La 0.11.0 ha aggiunto `application.team.createUser(sessionId, input)`, usando la stessa istanza e la sessione backend già approvata. L'input contiene il profilo locale persistito (`localUserId`, email, nome/cognome, ruolo operativo e permessi), i `roleIds` esplicitamente scelti e una password iniziale facoltativa. Sorgente e azienda locale derivano dalla configurazione/sessione; lo username è generato se omesso. Non aggiungere un signup parallelo o chiamate amministrative nel browser.
 
 Richiede API Connect aggiornata, migrazione 014 e bootstrap degli attributi provider riservati. La creazione conserva le restrizioni di licenza/delega e non sostituisce revisioni o riattivazioni amministrative. Risultato tipizzato `ApplicationTeamUserResult`; errori `ConnectApiError` con `status` e `code`. I rifiuti di business conservano la sessione operatore; nessun reinvio automatico di password o mutazioni dopo esiti incerti. `ssoSetupRequired` segnala eventuali azioni provider ancora necessarie.
 
-La distribuzione npm 0.10.0 non contiene questo metodo. Questa candidata non comporta pubblicazione automatica. Specifica completa ed evidenze nel repository Connect: `docs/DELEGATED-ACCOUNTS-STEP-5.md`.
+La distribuzione npm 0.10.0 non contiene questo metodo; dalla 0.12.0 è pubblicato. Specifica completa ed evidenze nel repository Connect: `docs/DELEGATED-ACCOUNTS-STEP-5.md`.
 
 
 ## Automazioni appuntamenti — 0.12.0
