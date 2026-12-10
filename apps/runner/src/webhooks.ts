@@ -13,7 +13,7 @@ export async function deliver(urlValue:string,cipher:string,event:unknown,id:str
  const addresses=(await lookup(url.hostname,{all:true})).filter(a=>net.isIP(a.address)===4);if(!addresses.length||addresses.some(a=>!publicAddress(a.address)))throw new Error('WEBHOOK_PRIVATE_ADDRESS');
  const address=addresses[0].address,body=JSON.stringify(event),timestamp=String(Math.floor(Date.now()/1000));
  return new Promise((resolve,reject)=>{
-   const req=https.request(url,{method:'POST',timeout:10000,lookup:(_host,_opts,cb)=>cb(null,address,4),headers:{'content-type':'application/json','content-length':Buffer.byteLength(body),'x-eulab-event-id':id,'x-eulab-timestamp':timestamp,'x-eulab-signature':signature(unseal(cipher),timestamp,body)}},res=>{res.resume();resolve(res.statusCode||0);});
+   const req=https.request(url,{method:'POST',timeout:10000,family:4,lookup:(_host,opts:any,cb:any)=>opts?.all?cb(null,[{address,family:4}]):cb(null,address,4),headers:{'content-type':'application/json','content-length':Buffer.byteLength(body),'x-eulab-event-id':id,'x-eulab-timestamp':timestamp,'x-eulab-signature':signature(unseal(cipher),timestamp,body)}},res=>{res.resume();resolve(res.statusCode||0);});
    req.on('timeout',()=>req.destroy(new Error('WEBHOOK_TIMEOUT')));req.on('error',reject);req.end(body);
  });
 }
