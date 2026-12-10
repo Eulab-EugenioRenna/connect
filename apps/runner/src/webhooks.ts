@@ -9,7 +9,8 @@ export function publicAddress(address:string):boolean {
 }
 export async function deliver(urlValue:string,cipher:string,event:unknown,id:string):Promise<number>{
  const url=new URL(urlValue);if(url.protocol!=='https:'||url.username||url.password||url.port&&url.port!=='443')throw new Error('WEBHOOK_URL_REJECTED');
- const addresses=await lookup(url.hostname,{all:true});if(!addresses.length||addresses.some(a=>!publicAddress(a.address)))throw new Error('WEBHOOK_PRIVATE_ADDRESS');
+ // La consegna usa solo IPv4 (lookup vincolato sotto): gli AAAA non vengono mai usati, quindi non devono far rifiutare un host pubblico (es. dietro Cloudflare).
+ const addresses=(await lookup(url.hostname,{all:true})).filter(a=>net.isIP(a.address)===4);if(!addresses.length||addresses.some(a=>!publicAddress(a.address)))throw new Error('WEBHOOK_PRIVATE_ADDRESS');
  const address=addresses[0].address,body=JSON.stringify(event),timestamp=String(Math.floor(Date.now()/1000));
  return new Promise((resolve,reject)=>{
    const req=https.request(url,{method:'POST',timeout:10000,lookup:(_host,_opts,cb)=>cb(null,address,4),headers:{'content-type':'application/json','content-length':Buffer.byteLength(body),'x-eulab-event-id':id,'x-eulab-timestamp':timestamp,'x-eulab-signature':signature(unseal(cipher),timestamp,body)}},res=>{res.resume();resolve(res.statusCode||0);});
