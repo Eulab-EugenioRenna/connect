@@ -18,8 +18,10 @@ export class CatalogReader {
   if(configured){const origin=new URL(configured);if(origin.href!==origin.origin+'/'||!['http:','https:'].includes(origin.protocol)||origin.username||origin.password)throw new Error('Mapping locale catalogo non valido');}
   else if(source.protocol!=='https:'||source.port&&source.port!=='443')throw new Error('La matrice richiede HTTPS');
   const addresses=await lookup(target.hostname,{all:true});
-  if(!addresses.length||(!configured&&addresses.some(a=>!isPublicCatalogAddress(a.address))))throw new Error('Destinazione catalogo non consentita');
-  const selected=addresses.find(a=>net.isIP(a.address)===4);if(!selected)throw new Error('Destinazione catalogo non supportata');
+  // La connessione è vincolata a un indirizzo IPv4 (vedi lookup sotto): gli AAAA non vengono mai usati, quindi non devono far rifiutare un host pubblico (es. dietro Cloudflare).
+  const ipv4=addresses.filter(a=>net.isIP(a.address)===4);
+  if(!addresses.length||(!configured&&ipv4.some(a=>!isPublicCatalogAddress(a.address))))throw new Error('Destinazione catalogo non consentita');
+  const selected=ipv4[0];if(!selected)throw new Error('Destinazione catalogo non supportata');
   return new Promise((resolve,reject)=>{
    const request=(target.protocol==='https:'?https:http).request(target,{method:'GET',timeout:5000,family:4,lookup:(_host,_options,cb)=>cb(null,selected.address,4),headers:{Accept:'application/json'}},response=>{
     if(response.statusCode!==200){response.resume();reject(new Error('GET matrice: HTTP '+response.statusCode));return;}
