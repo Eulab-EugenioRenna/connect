@@ -158,11 +158,13 @@ Questa attivazione senza amministratore vale **solo** per le app con la vendita 
   "access": true,
   "currentPeriodEnd": "2027-01-20T10:00:00Z",
   "cancelAtPeriodEnd": false,
+  "bundle": null,
   "lastPayment": { "amount": 6399, "currency": "eur", "at": "2026-12-20T10:00:00Z" }
 }
 ```
 
 - Importi in **centesimi**, date ISO 8601 in UTC.
+- `bundle`: `null`, oppure il codice del pacchetto che include questo piano (§ 11). Oggi è sempre `null`.
 - `version` cresce di uno a ogni cambio. Il prodotto ignora ciò che ha `version` minore o uguale a quella che ha già salvato.
 - `status` è quello di Stripe, senza traduzioni: `trialing`, `active`, `past_due`, `canceled`, `unpaid`, `incomplete`, `incomplete_expired`, `paused`. Per i contratti: `active` o `canceled`.
 - `access` lo calcola Connect, ed è l'unico campo su cui il prodotto apre o chiude:
@@ -236,7 +238,16 @@ Il prodotto comunica a Connect: l'indirizzo del proprio ricevitore di eventi e l
 
 È un contratto a parte, già esistente: `packages/sdk/INTEGRATION.md` (`@eulab/connect`, `ConnectApplication`), lo stesso usato da ALORA. I pagamenti di questo file funzionano anche prima dell'SSO. Quando il prodotto adotta l'SSO, la persona registrata come `owner` diventa l'identità del titolare e le persone aggiunte dal cliente passano da `POST /v1/users/mirror`, dentro il numero di utenti previsto dal piano.
 
-## 11. Punti aperti
+## 11. Pensato per EULAB One (pacchetto, in futuro)
+
+Idea di Eugenio (20/12/2026): un giorno **EULAB One**, un pagamento per tutti i prodotti EULAB. Non si costruisce ora, ma il modello non deve impedirlo:
+
+- **Dentro Connect un abbonamento dà licenze, al plurale.** Un abbonamento normale ne dà una (app + piano); un pacchetto ne dà più di una (`menu-ai.pro`, `alora.pro`, …). Le tabelle si fanno così fin dall'inizio, anche se oggi c'è una sola riga.
+- **Il pacchetto non lo dichiara un prodotto**: è un catalogo di EULAB, gestito nell'admin di Connect, che cita piani già dichiarati dai prodotti (stesse funzioni, nessuna copia).
+- **La chiave comune è l'azienda (`customerId`), non il `localTenantId`**, che vale dentro un solo prodotto. Un'azienda con EULAB One che apre un secondo prodotto viene riconosciuta tramite l'accesso Connect (SSO) e il legame esplicito azienda ↔ tenant locale che Connect già gestisce. Per questo il pacchetto arriva dopo l'SSO nei prodotti.
+- **Per il prodotto non cambia nulla**: riceve lo stesso `billing.subscription.updated` con il suo `plan` e il suo `access`. Un campo in più, `bundle` (per esempio `"eulab-one"` oppure `null`), serve solo per scrivere «incluso in EULAB One» e nascondere il pulsante «cambia piano».
+
+## 12. Punti aperti
 
 - IVA, fatturazione elettronica e ragione sociale sulle ricevute (Stripe da solo non emette fattura italiana).
 - Prova gratuita: non prevista in questa versione.
