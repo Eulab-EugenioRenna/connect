@@ -1,6 +1,6 @@
 # Pagamenti: contratto fra Stripe, Connect e i prodotti EULAB
 
-Versione **1 (bozza del 20/12/2026)**. È l'unico testo di riferimento: Connect e i prodotti (Menu AI per primo, poi ALORA e NEXORA) si scrivono contro questo file. Chi ha bisogno di cambiarlo lo cambia qui, prima del codice.
+Versione **1 (bozza del 20/12/2026, catalogo dichiarato dal prodotto)**. È l'unico testo di riferimento: Connect e i prodotti (Menu AI per primo, poi ALORA e NEXORA) si scrivono contro questo file. Chi ha bisogno di cambiarlo lo cambia qui, prima del codice.
 
 Stato: contratto da confermare con Eugenio; lato Connect non ancora implementato (task EUL-2019 e EUL-2020).
 
@@ -9,7 +9,7 @@ Stato: contratto da confermare con Eugenio; lato Connect non ancora implementato
 1. **Un solo account Stripe (EULAB) e un solo webhook Stripe: quello di Connect.** I prodotti non hanno chiavi Stripe, non creano sessioni di pagamento e non ricevono webhook da Stripe.
 2. **Connect è la fonte di verità** su piano, stato del pagamento e diritto di accesso. Il prodotto tiene una copia, aggiornata dagli eventi di Connect, e in caso di dubbio rilegge da Connect.
 3. **Il prodotto decide cosa mostrare, Connect decide se si entra.** Il prodotto apre o chiude l'area cliente guardando un solo campo: `access`.
-4. Il catalogo (piani, cicli, componenti aggiuntivi, prezzi) vive in Connect, collegato ai prezzi di Stripe. Il prodotto usa solo i **codici**, mai gli ID di Stripe.
+4. Il catalogo (piani, componenti aggiuntivi, prezzi e funzioni comprese) lo **dichiara il prodotto**, come oggi dichiara le funzioni; Connect lo approva e lo pubblica su Stripe. Il prodotto usa solo i **codici**, mai gli ID di Stripe.
 5. Gli eventi sono a stato pieno e si possono riapplicare: ogni evento porta tutta la situazione dell'abbonamento, non una differenza.
 6. La vendita a contratto usa lo stesso modello: un abbonamento con `source: "contract"`, inserito dall'admin di Connect, produce gli stessi eventi.
 
@@ -27,22 +27,56 @@ Stato: contratto da confermare con Eugenio; lato Connect non ancora implementato
 
 `localTenantId` → `customerId` è un legame esplicito creato da Connect al primo pagamento riuscito. Non si deduce mai da email o nome.
 
-## 3. Catalogo
+## 3. Catalogo: lo dichiara il prodotto, come le funzioni
 
-Ogni prezzo di Stripe ha `lookup_key` = `<appId>.<plan|addon>.<cycle>`, per esempio `menu-ai.pro.year`, `menu-ai.design-pro.month`.
+Connect è il **gateway**: non ha prezzi suoi. Ogni prodotto dichiara cosa vende nello stesso file in cui oggi dichiara le funzioni (`/.well-known/eulab-connect.json`, matrice delle funzioni), con `schemaVersion: 2` e una sezione `billing`:
 
-Menu AI (prezzi dal catalogo attuale di Menu AI, IVA da definire con Eugenio):
+```json
+{
+  "schemaVersion": 2,
+  "appId": "menu-ai",
+  "version": 8,
+  "functions": [
+    { "key": "menu.edit", "name": "Modifica menu" },
+    { "key": "promo.own", "name": "Promozioni proprie" },
+    { "key": "network.hide", "name": "Nascondi annunci della rete" },
+    { "key": "design.pro", "name": "Design Pro" }
+  ],
+  "billing": {
+    "currency": "eur",
+    "taxBehavior": "inclusive",
+    "plans": [
+      { "key": "base",    "name": "Base",    "functions": ["menu.edit"],                               "prices": { "month": 2900, "year": 31320 } },
+      { "key": "pro",     "name": "Pro",     "functions": ["menu.edit", "promo.own"],                  "prices": { "month": 4900, "year": 52920 } },
+      { "key": "premium", "name": "Premium", "functions": ["menu.edit", "promo.own", "network.hide"],  "prices": { "month": 6900, "year": 74520 } }
+    ],
+    "addons": [
+      { "key": "design-pro", "name": "Design Pro", "functions": ["design.pro"], "prices": { "month": 1499, "year": 16189 } }
+    ]
+  }
+}
+```
 
-| Codice | Tipo | Mese | Anno (-10%) |
-|---|---|---|---|
-| `base` | piano | 29,00 € | 313,20 € |
-| `pro` | piano | 49,00 € | 529,20 € |
-| `premium` | piano | 69,00 € | 745,20 € |
-| `design-pro` | componente aggiuntivo | 14,99 € | 161,89 € |
+Regole della dichiarazione:
 
-Un abbonamento = un piano + zero o più componenti aggiuntivi, tutti sullo stesso ciclo e nello **stesso** abbonamento Stripe (righe diverse). Non esistono abbonamenti separati per i componenti aggiuntivi.
+- importi in centesimi; `taxBehavior` dice se i prezzi includono l'IVA (da confermare con Eugenio);
+- ogni funzione citata in `billing` deve esistere in `functions`;
+- un piano o un addon non si cancella: si toglie dalla vendita con `"archived": true`, così chi lo ha già non perde nulla;
+- `limits` (facoltativo, per esempio `{ "users": 5 }`) entra quando il prodotto adotta l'SSO.
 
-`GET /v1/billing/catalog` restituisce il catalogo dell'app con i prezzi, così il prodotto può mostrare la pagina prezzi senza copiarli a mano.
+Cosa fa Connect con la dichiarazione:
+
+1. la legge come oggi legge le funzioni e mostra le differenze nell'admin;
+2. in **prova** la pubblica su Stripe da sola; in **produzione** serve l'ok di un amministratore EULAB, perché sono soldi veri;
+3. su Stripe crea o aggiorna un prodotto per piano/addon con id `<appId>.<codice>` e un prezzo per ciclo con `lookup_key` = `<appId>.<codice>.<ciclo>` (es. `menu-ai.pro.year`);
+4. Stripe non permette di cambiare l'importo di un prezzo: un prezzo nuovo diventa un nuovo prezzo Stripe, la `lookup_key` passa a lui, il vecchio viene archiviato. **Chi è già abbonato resta al vecchio prezzo** finché non si decide altrimenti;
+5. aggiorna la configurazione del portale clienti dell'app (piani fra cui si può passare).
+
+Un abbonamento = un piano + zero o più addon, tutti sullo stesso ciclo e nello **stesso** abbonamento Stripe (righe diverse).
+
+**Piani e ruoli, stesso meccanismo.** Il piano pagato stabilisce le funzioni **comprate** dall'azienda (licenza ed `entitlements`, come oggi); i ruoli dati alle persone possono contenere solo funzioni comprate. Il controllo di accesso resta quello di oggi (`authorize`): licenza attiva, funzione comprata e abilitata, ruolo della persona.
+
+`GET /v1/billing/catalog` restituisce il catalogo pubblicato con i prezzi, per la pagina prezzi del prodotto.
 
 ## 4. Dal prodotto a Connect
 
@@ -206,5 +240,7 @@ Il prodotto comunica a Connect: l'indirizzo del proprio ricevitore di eventi e l
 
 - IVA, fatturazione elettronica e ragione sociale sulle ricevute (Stripe da solo non emette fattura italiana).
 - Prova gratuita: non prevista in questa versione.
+- Si usano anche le «Entitlements» di Stripe (funzioni agganciate ai prodotti)? Proposta: no, le funzioni comprate le calcola Connect, per non avere due fonti di verità.
+- Cambio prezzo per chi è già abbonato: proposta, resta al vecchio prezzo.
 - Per quanto restano i dati di chi ha `access: false`: lo decide ogni prodotto, non questo contratto.
 - Numero massimo di utenti per piano: entra quando il prodotto adotta l'SSO.
