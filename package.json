@@ -16,6 +16,7 @@
     "verify": "npm test && npm run build && npm run infra:check",
     "test:http": "tsc -p apps/api/tsconfig.json && node --test tests/http.test.mjs",
     "verify:ui": "node scripts/verify-ui.mjs",
+    "screens:ui": "node scripts/screens-ui.mjs",
     "brand:sync": "node scripts/sync-brand.mjs",
     "prebuild": "npm run brand:sync",
     "predev": "npm run brand:sync",
@@ -40,6 +41,9 @@
     "test:sdk:real": "tsc -p apps/api/tsconfig.json && node scripts/check-sdk-real-provider.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource/instrument-serif": "^5.3.1",
     "@nestjs/common": "11.1.28",
     "@nestjs/core": "11.1.28",
     "@nestjs/platform-express": "11.1.28",
@@ -66,13 +70,13 @@
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@types/ws": "8.18.2",
+    "esbuild": "0.28.2",
     "light-my-request": "6.6.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
     "tsx": "4.23.12",
     "typescript": "5.9.3",
-    "vite": "6.4.3",
-    "esbuild": "0.28.2",
-    "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "vite": "6.4.3"
   },
   "overrides": {
     "rollup": "4.62.4",
