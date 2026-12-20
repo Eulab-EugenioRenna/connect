@@ -79,6 +79,8 @@ export class StripeGateway {
   return {pending:!!s.pending_update,actionUrl:s.pending_update&&inv?.hosted_invoice_url?inv.hosted_invoice_url:null};
  }
  async portal(customer:string,returnUrl:string){
-  return (await this.stripe().billingPortal.sessions.create({customer,return_url:returnUrl})).url;
+  // Portale di Connect (carta, fatture, disdetta a fine periodo; i cambi di piano passano da Connect), non quello predefinito dell'account.
+  const configuration=process.env.STRIPE_PORTAL_CONFIGURATION||undefined;
+  return (await this.stripe().billingPortal.sessions.create({customer,return_url:returnUrl,...(configuration?{configuration}:{})})).url;
  }
 }

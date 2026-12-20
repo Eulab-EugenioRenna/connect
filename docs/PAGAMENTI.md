@@ -289,3 +289,12 @@ Idea di Eugenio (20/12/2026): un giorno **EULAB One**, un pagamento per tutti i 
 - Cambio prezzo per chi è già abbonato: proposta, resta al vecchio prezzo.
 - Per quanto restano i dati di chi ha `access: false`: lo decide ogni prodotto, non questo contratto.
 - Numero massimo di utenti per piano: entra quando il prodotto adotta l'SSO.
+
+
+## Configurazione Stripe live (20/12/2026)
+
+Account Stripe «Eulab» `acct_1U0IToDgVDuDVXY8`, attivo (incassi e accrediti abilitati).
+- Webhook `we_1UoYVtDgVDuDVXY8xKQomF63` → `https://connect.eulab.cloud/v1/billing/stripe/webhook`, API `2026-12-16.endive`, eventi: checkout.session.completed, customer.subscription.created/updated/deleted/paused/resumed, invoice.paid, invoice.payment_failed. La firma è in `STRIPE_WEBHOOK_SECRET` sul server (mai stampata).
+- Portale clienti di Connect `bpc_1UoYW5DgVDuDVXY8YLjGPtuK` (`STRIPE_PORTAL_CONFIGURATION`): carta, fatture, dati di fatturazione, disdetta a fine periodo con motivo. Il cambio piano è spento nel portale: passa da Connect (`billing.change`). Il portale predefinito dell'account resta a PortfolioHub.
+- `STRIPE_SECRET_KEY`: chiave con permessi limitati creata da Eugenio nella dashboard e copiata sul server senza passare dall'assistente.
+- L'account ha anche il webhook e il prodotto di PortfolioHub: non toccarli.
