@@ -5,6 +5,8 @@ import {Database,audit} from './database.js';
 import {hash,seal,secret} from './security.js';
 import {StripeGateway,type StripeSubscriptionView} from './stripe-gateway.js';
 import {OnboardingService} from './onboarding.service.js';
+import {IdentitiesService} from './identities.service.js';
+import {MailService} from './mail.service.js';
 import {billingCode,billingCycles} from './billing-catalog.js';
 
 /**
@@ -32,7 +34,7 @@ type Sub={id:string;app_id:string;source_id:string;checkout_id:string|null;custo
 export class BillingService {
  /** Un abbonamento alla volta: Stripe manda più eventi quasi insieme per lo stesso pagamento. */
  private readonly chains=new Map<string,Promise<unknown>>();
- constructor(private readonly db:Database,private readonly stripe:StripeGateway,private readonly onboarding:OnboardingService){}
+ constructor(private readonly db:Database,private readonly stripe:StripeGateway,private readonly onboarding:OnboardingService,private readonly identities:IdentitiesService,private readonly mail:MailService){}
 
  // ---------- sorgente ----------
 
@@ -226,20 +228,33 @@ export class BillingService {
  }
 
  private async activate(row:Sub,requestId:string,functions:string[]):Promise<Sub>{
-  const actor='billing:'+row.id;
+  const actor='billing:'+row.id;let linkedExisting:string|null=null;
   try{
-   const [r]=await this.db.query('SELECT o.practice_id,p.state FROM onboarding_requests o JOIN onboarding_practices p ON p.id=o.practice_id WHERE o.id=$1',[requestId]);
+   const [r]=await this.db.query('SELECT o.practice_id,o.email,o.first_name,p.state FROM onboarding_requests o JOIN onboarding_practices p ON p.id=o.practice_id WHERE o.id=$1',[requestId]);
    if(!r)throw new Error('Richiesta di attivazione scomparsa');
    // Pratica già chiusa da un amministratore dopo un intoppo: si collega e basta.
    if(r.state!=='completed'){
    const plan:any={license:{state:'active',expiresAt:null,features:functions.map(key=>({key,purchased:true,enabled:true}))},
     roles:[{localRole:'owner',roleName:'Titolare',permissions:functions}],
     activation:{localTenantId:'tenant-'+r.practice_id,localUserId:'user-'+requestId,localRole:'owner'}};
+   // Email già di un account EULAB: dopo un pagamento riuscito l'app si aggiunge a quell'account, senza fermare il cliente.
+   // L'azienda è nuova e il titolare è l'unico membro, quindi nessuno ottiene accesso ai dati di altri; la password
+   // scelta alla registrazione viene scartata e il titolare entra con la sua di sempre (gli scriviamo per dirglielo).
+   const existing=await this.identities.findUserByEmail(r.email);
+   if(existing){
+    const byUsername=await this.identities.findUserByUsername(r.email);
+    if(byUsername&&byUsername.id!==existing.id)throw new Error('Due account diversi per questa email: serve un amministratore');
+    plan.identities={[requestId]:existing.id};linkedExisting=r.email;
+   }
    await this.onboarding.savePlan(r.practice_id,plan,actor);
    const done:any=await this.onboarding.executePractice(r.practice_id,actor);
    if(done.state!=='completed')throw new Error(done.requests?.find((q:any)=>q.safeError)?.safeError||'Attivazione non completata');
    }
    const [p]=await this.db.query('SELECT target_customer_id,target_installation_id,local_tenant_id FROM onboarding_practices WHERE id=$1',[r.practice_id]);
+   if(linkedExisting){
+    await this.db.transaction(tx=>audit(tx,actor,'billing.activation.linked_existing',row.id,{requestId,customerId:p.target_customer_id}));
+    void this.notifyLinked(linkedExisting,row.app_id).catch(()=>undefined);
+   }
    return (await this.db.query<Sub>(`UPDATE billing_subscriptions SET customer_id=$2,installation_id=$3,local_tenant_id=$4,activation_state='done',activation_error=null,updated_at=now() WHERE id=$1 RETURNING *`,
     [row.id,p.target_customer_id,p.target_installation_id,p.local_tenant_id]))[0];
   }catch(error){
@@ -249,6 +264,13 @@ export class BillingService {
    await this.db.transaction(tx=>audit(tx,actor,'billing.activation.failed',row.id,{requestId,error:message.slice(0,200)}));
    return r;
   }
+ }
+
+ /** Avviso al titolare: l'app è nel suo account EULAB e si entra con la password di sempre. Avvisa anche chi non l'ha chiesto. */
+ private async notifyLinked(email:string,appId:string){
+  if(!process.env.SMTP_HOST)return;
+  const [app]=await this.db.query('SELECT name FROM applications WHERE id=$1',[appId]);const name=app?.name||appId;
+  await this.mail.send(email,`${name} è nel tuo account EULAB`,`Ciao,\n\n${name} è stato aggiunto al tuo account EULAB dopo il pagamento.\nPer entrare usa «Accedi con EULAB» con l'email e la password che usi già per i prodotti EULAB.\nSe non ricordi la password puoi reimpostarla dalla pagina di accesso.\n\nSe non hai fatto tu questo acquisto, rispondi a questa email.\n\nEULAB Connect`);
  }
 
  /** Licenza e funzioni comprate seguono l'abbonamento; i ruoli perdono ciò che non è più comprato (§ 5.1). */

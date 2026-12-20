@@ -144,29 +144,49 @@ test('Pagamento: registrazione, pagamento, attivazione automatica con la stessa 
  }finally{await h.close();}
 });
 
-test('Pagamento: attivazione bloccata resta al pagamento, l’amministratore la chiude e l’evento parte',async()=>{
+test('Pagamento: email già di un account EULAB, l’app si aggiunge a quell’account senza fermare il cliente',async()=>{
  const h=await harness();try{
   const {stripe,users,src,call,stripeEvent}=await setup(h);
   await h.request('/v1/applications/menu-ai/billing/settings','PUT',{enabled:true});
   await call('/v1/billing/webhook','PUT',{url:origin+'/api/connect/events'});
-  // l'email ha già un'identità Connect: nessuna unione automatica per email
-  users.set('x',{id:'x',username:'doppio@sole.test',email:'doppio@sole.test',enabled:true,attributes:{}});
+  users.set('x',{id:'x',username:'cliente@alora.test',email:'cliente@alora.test',enabled:true,attributes:{},credentials:[{value:'Password-Di-Sempre-1!'}]});
+  const signup=await call('/v1/app-onboarding/requests','POST',{schemaVersion:1,appId:'menu-ai',sourceId:src.id,kind:'activation',companyName:'Pizzeria Luna',
+   applicant:{email:'cliente@alora.test',firstName:'Luca',lastName:'Luna'},initialPassword:'Nuova-Password-42!'},{'Idempotency-Key':'signup-2'});
+  assert.equal(signup.status,201,JSON.stringify(signup.body));
+  await call('/v1/billing/checkout','POST',{activationRequestId:signup.body.requestId,plan:'base',cycle:'month',addons:[],successUrl:origin+'/ok',cancelUrl:origin+'/no'},{'Idempotency-Key':'pay-9'});
+  const sub=stripe.pay([...stripe.sessions.values()][0].id);
+  assert.equal((await stripeEvent('evt_1','checkout.session.completed',{mode:'subscription',subscription:sub})).status,200);
+  const [row]=await h.store.query('SELECT * FROM billing_subscriptions');
+  assert.equal(row.activation_state,'done',row.activation_error);assert.equal(row.access,true);
+  // nessun nuovo account, la password di sempre non cambia, la password della registrazione è distrutta
+  assert.equal(users.size,1);assert.equal(users.get('x').credentials[0].value,'Password-Di-Sempre-1!');
+  assert.equal((await h.store.query('SELECT password_cipher FROM onboarding_requests WHERE id=$1',[signup.body.requestId]))[0].password_cipher,null);
+  // l'account esistente è titolare della nuova azienda Menu AI
+  assert.ok((await h.store.query('SELECT 1 FROM memberships WHERE subject=$1 AND customer_id=$2',['x',row.customer_id])).length);
+  assert.equal((await h.store.query("SELECT subject FROM app_local_users WHERE local_tenant_id=$1",[row.local_tenant_id]))[0].subject,'x');
+  assert.ok((await h.store.query("SELECT 1 FROM audit WHERE action='billing.activation.linked_existing'")).length);
+  const ev=await events(h);assert.equal(ev.length,1);assert.equal(ev[0].payload.subscription.plan,'base');assert.equal(ev[0].deliveries,1);
+ }finally{await h.close();}
+});
+
+test('Pagamento: due account diversi per la stessa email, serve un amministratore e «riprova» chiude',async()=>{
+ const h=await harness();try{
+  const {stripe,users,src,call,stripeEvent}=await setup(h);
+  await h.request('/v1/applications/menu-ai/billing/settings','PUT',{enabled:true});
+  await call('/v1/billing/webhook','PUT',{url:origin+'/api/connect/events'});
+  users.set('a',{id:'a',username:'admin-vecchio',email:'doppio@sole.test',enabled:true,attributes:{}});
+  users.set('b',{id:'b',username:'doppio@sole.test',email:'altro@sole.test',enabled:true,attributes:{}});
   const signup=await call('/v1/app-onboarding/requests','POST',{schemaVersion:1,appId:'menu-ai',sourceId:src.id,kind:'activation',companyName:'Doppio',
-   applicant:{email:'doppio@sole.test',firstName:'D',lastName:'S'},initialPassword:'Doppio-Password-42!'},{'Idempotency-Key':'signup-2'});
-  const co=await call('/v1/billing/checkout','POST',{activationRequestId:signup.body.requestId,plan:'base',cycle:'month',addons:[],successUrl:origin+'/ok',cancelUrl:origin+'/no'},{'Idempotency-Key':'pay-9'});
+   applicant:{email:'doppio@sole.test',firstName:'D',lastName:'S'},initialPassword:'Doppio-Password-42!'},{'Idempotency-Key':'signup-3'});
+  await call('/v1/billing/checkout','POST',{activationRequestId:signup.body.requestId,plan:'base',cycle:'month',addons:[],successUrl:origin+'/ok',cancelUrl:origin+'/no'},{'Idempotency-Key':'pay-8'});
   const sub=stripe.pay([...stripe.sessions.values()][0].id);
   assert.equal((await stripeEvent('evt_1','checkout.session.completed',{mode:'subscription',subscription:sub})).status,200);
   const [row]=await h.store.query('SELECT * FROM billing_subscriptions');
   assert.equal(row.activation_state,'needs_admin');assert.equal(row.customer_id,null);assert.equal((await events(h)).length,0);
-  assert.equal((await h.request('/v1/applications/menu-ai/billing/subscriptions')).body[0].activationState,'needs_admin');
-  assert.equal(co.status,201);
-  // l'amministratore collega esplicitamente l'identità esistente e chiude la pratica
-  const practice=(await h.store.query('SELECT practice_id FROM onboarding_requests WHERE id=$1',[signup.body.requestId]))[0].practice_id;
-  const plan=(await h.store.query('SELECT plan FROM onboarding_practices WHERE id=$1',[practice]))[0].plan;
-  const saved=await h.request('/v1/onboarding/practices/'+practice+'/plan','PUT',{...plan,identities:{[signup.body.requestId]:'x'}});assert.equal(saved.status,200,JSON.stringify(saved.body));
-  const done=await h.request('/v1/onboarding/practices/'+practice+'/execute','POST',{});assert.equal(done.body.state,'completed',JSON.stringify(done.body));
+  // l'amministratore sceglie l'account giusto, chiude la pratica, «riprova» collega e manda l'evento
+  users.delete('b');
   const resync=await h.request('/v1/applications/menu-ai/billing/subscriptions/'+row.id+'/sync','POST');
-  assert.equal(resync.status,201,JSON.stringify(resync.body));assert.equal(resync.body.activationState,'done');assert.equal(resync.body.access,true);
-  const ev=await events(h);assert.equal(ev.length,1);assert.equal(ev[0].payload.subscription.plan,'base');assert.equal(ev[0].deliveries,1);
+  assert.equal(resync.status,201,JSON.stringify(resync.body));assert.equal(resync.body.activationState,'done');
+  const ev=await events(h);assert.equal(ev.length,1);assert.equal(ev[0].deliveries,1);
  }finally{await h.close();}
 });

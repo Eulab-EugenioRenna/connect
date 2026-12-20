@@ -142,7 +142,9 @@ Al **primo pagamento riuscito** di un cliente nuovo (`activationRequestId`), Con
 3. crea la licenza dell'app, attiva, con le funzioni del piano e degli addon;
 4. scrive tutto nel registro operazioni.
 
-Valgono le regole delle pratiche: nessuna unione per email (se l'email ha già un'identità Connect, la pratica si ferma e chiede un amministratore; il pagamento resta valido e l'evento arriva con `access: true` appena risolta), password rifiutata dalle regole di sicurezza = `contact_admin`.
+**Email già di un account EULAB** (per esempio un cliente ALORA che compra Menu AI): Connect **aggiunge l'app a quell'account**, senza fermare il cliente. L'azienda è nuova e lui ne è l'unico titolare, quindi nessuno ottiene accesso ai dati di altri. La password scelta alla registrazione viene scartata: entra con la sua password EULAB di sempre, e Connect gli scrive un'email per dirglielo (avvisa anche chi non avesse fatto l'acquisto). Il prodotto, nel modulo di registrazione, scrive: «Hai già un account EULAB? Usa la stessa email: entrerai con la tua password di sempre».
+
+Restano a un amministratore solo i casi rari: due account diversi per la stessa email, account disattivato, account amministrativo EULAB. Il pagamento resta valido e l'evento parte appena l'amministratore chiude la pratica. Password rifiutata dalle regole di sicurezza = `contact_admin`.
 
 Questa attivazione senza amministratore vale **solo** per le app con la vendita online accesa in Connect; per le altre resta la pratica con l'ok manuale.
 
