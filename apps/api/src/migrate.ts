@@ -80,6 +80,10 @@ try {
       await db.query(await readFile('infra/postgres/018-whatsapp-history-per-number.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('018')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='019'")).rowCount) {
+      await db.query(await readFile('infra/postgres/019-billing.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('019')");
+    }
   });
-  console.log('Migrazioni 001–018 verificate');
+  console.log('Migrazioni 001–019 verificate');
 } finally { await database.onModuleDestroy(); }
