@@ -33,7 +33,7 @@ try{
   const type={'.html':'text/html','.js':'application/javascript','.css':'text/css','.svg':'image/svg+xml'}[extname(file)]||'application/octet-stream';
   try{return route.fulfill({contentType:type,body:await readFile(file)});}catch{return route.fulfill({status:404,body:''});}
  });
- await page.goto('https://connect.test/');await page.getByRole('button',{name:'Accedi con EULab SSO'}).click();
+ await page.goto('https://connect.test/');await page.getByRole('button',{name:/Accedi con EULab SSO/i}).click();
  await page.getByRole('heading',{name:'Panoramica',exact:true}).waitFor();
  assert.equal(await page.locator('.sidebar nav button').count(),9);await page.getByRole('navigation',{name:'Navigazione principale'}).getByRole('button',{name:'Impostazioni accesso',exact:true}).waitFor();const workspace=await page.locator('.workspace').boundingBox();assert(workspace.y<5);assert.equal(await page.locator('.brand-logo').evaluate(img=>img.complete&&img.naturalWidth>0),true);
  await page.getByRole('button',{name:'Aziende clienti',exact:true}).click();await page.getByRole('button',{name:'Nuova azienda'}).click();

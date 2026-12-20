@@ -24,7 +24,7 @@ try{
  }
  browser=await chromium.launch({headless:true});page=await browser.newPage({viewport:{width:1440,height:1050}});
  page.on('response',async r=>{if(r.url().includes('/protocol/openid-connect/token')&&r.request().method()==='POST'&&r.status()===200){const body=await r.json();accessToken=body.access_token;}});
- await page.goto('http://localhost:8088/');await page.getByRole('button',{name:'Accedi con EULab SSO'}).click();await login(page,'qa-operator',process.env.QA_OPERATOR_PASSWORD);
+ await page.goto('http://localhost:8088/');await page.getByRole('button',{name:/Accedi con EULab SSO/i}).click();await login(page,'qa-operator',process.env.QA_OPERATOR_PASSWORD);
  await page.getByRole('heading',{name:'Panoramica',exact:true}).waitFor({timeout:15000});assert(accessToken);checks.push('Login dashboard con Keycloak reale e PKCE');
  let overview=await api('/v1/overview');let customer=overview.customers.find(c=>c.reference==='QA_RUNTIME');
  if(!customer)customer=await api('/v1/customers','POST',{name:'Collaudo EULab',reference:'QA_RUNTIME'});
@@ -46,7 +46,7 @@ try{
  await api('/v1/licenses','PUT',{...license,state:'suspended'});
  await page.getByRole('navigation',{name:'Navigazione principale'}).getByRole('button',{name:'Applicazioni',exact:true}).click();await page.getByRole('button',{name:'Siti WordPress',exact:true}).click();await page.getByRole('button',{name:'Aggiorna',exact:true}).click();await page.getByRole('row').filter({hasText:'http://localhost:8090'}).getByRole('button',{name:'Utenti e accesso',exact:true}).click();await page.getByRole('button',{name:'Accedi come '+recoveryUsername,exact:true}).click();await page.waitForURL('**/wp-admin/**',{timeout:15000});await page.getByText('Accesso EULab come',{exact:false}).first().waitFor();checks.push('Accesso tecnico diretto a wp-admin con licenza cliente sospesa');await screenshot(page,'wordpress-technical-real');
  await api('/v1/licenses','PUT',license);
- const context=await browser.newContext();client=await context.newPage();await client.goto('http://localhost:8090/wp-login.php');await client.getByRole('link',{name:'Accedi con EULab SSO'}).click();await login(client,'qa-customer',process.env.QA_CUSTOMER_PASSWORD);
+ const context=await browser.newContext();client=await context.newPage();await client.goto('http://localhost:8090/wp-login.php');await client.getByRole('link',{name:/Accedi con EULab SSO/i}).click();await login(client,'qa-customer',process.env.QA_CUSTOMER_PASSWORD);
  await client.waitForURL('**/wp-admin/**',{timeout:15000});checks.push('SSO cliente WordPress reale con collegamento locale esplicito');
  const probe=async(permission='whatsapp.send')=>{const response=await client.request.get('http://localhost:8090/?eulab_qa_permission='+permission);return {status:response.status(),body:await response.json()};};
  assert.equal((await probe()).status,200);checks.push('Controllo permessi PHP positivo su licenza, funzione e ruolo validi');
