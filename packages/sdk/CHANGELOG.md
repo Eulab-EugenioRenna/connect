@@ -2,6 +2,11 @@
 
 Versione pubblicata su npm (`latest`): **0.14.0**. Le note delle versioni precedenti restano com'erano.
 
+## 0.15.0 (candidata, non ancora pubblicata)
+- Pagamenti tramite il gateway di Connect (contratto `docs/PAGAMENTI.md`): `defineBilling()` per dichiarare piani e addon nella matrice (`schemaVersion: 2`); `ConnectBilling` con `checkout`, `confirm`, `change`, `portal`, `subscription`, `registerWebhook`; `parseBillingEvent()` per l'evento firmato `billing.subscription.updated`.
+- `ConnectApplication.billing`: lo stesso client con la credenziale della sorgente.
+- Richiede un Connect con migrazioni fino alla **020**.
+
 ## 0.14.0 (tag `sdk-v0.14.0`, 26/11/2026)
 - Invio WhatsApp verificato sul telefono, fino a 6 tentativi automatici; esiti finali `sent`, `failed` (`not_on_whatsapp`, `not_sent`, `provider_rejected`), `uncertain`.
 - Nuovi: `whatsapp.outboxItem(outboxId)`, `whatsapp.cancelMessage(outboxId)`.

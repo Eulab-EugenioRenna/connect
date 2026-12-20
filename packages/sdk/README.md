@@ -2,6 +2,19 @@
 
 `@eulab/connect@0.14.0` è la versione pubblicata su npm (`latest`, tag `sdk-v0.14.0`). Si installa con `npm install @eulab/connect`; l'installazione da tarball locale non serve più. Richiede un Connect con migrazioni fino alla **018**.
 
+### In arrivo con la 0.15.0: pagamenti
+
+```ts
+import {defineBilling,parseBillingEvent} from '@eulab/connect/server';
+// /.well-known/eulab-connect.json
+export const matrix=defineBilling({appId:'menu-ai',version:3,functions,billing:{currency:'eur',taxBehavior:'inclusive',
+  plans:[{key:'base',name:'Base',functions:['menu.edit'],prices:{month:2900,year:31320}}],addons:[]}});
+// pagamento: application.billing.checkout({activationRequestId,plan:'base',cycle:'month',successUrl,cancelUrl},idempotencyKey)
+// evento: const e=parseBillingEvent(process.env.CONNECT_WEBHOOK_SECRET!,rawBody,request.headers)
+```
+
+Contratto completo, errori e regole: `docs/PAGAMENTI.md` nel repository Connect. Il prodotto apre e chiude solo in base a `subscription.access`.
+
 ### Novità 0.14.0
 
 - Invio WhatsApp verificato sul telefono, con tentativi automatici e stati finali espliciti (`outbox()` con `state`, `attempts`, `error`).

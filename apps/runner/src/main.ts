@@ -27,7 +27,7 @@ let stopping=false,ticking=false;
 const runnerToken=randomUUID();
 if(await redis.set(`runner-owner:${runner}`,runnerToken,'EX',20,'NX')!=='OK')throw new Error('RUNNER_ID già attivo');
 async function event(session:any,kind:string,payload:unknown){
- await db.transaction(async tx=>{const id=randomUUID();await tx.query('INSERT INTO events VALUES($1,COALESCE((SELECT installation_id FROM wa_sessions WHERE id=$3),$2),$3,$4,$5,now())',[id,session.installation_id,session.id,kind,JSON.stringify(payload)]);await tx.query("INSERT INTO deliveries(id,event_id,endpoint_id) SELECT gen_random_uuid(),$1,id FROM webhook_endpoints WHERE wa_serves($2::uuid,installation_id) AND enabled=true",[id,session.id]);});
+ await db.transaction(async tx=>{const id=randomUUID();await tx.query('INSERT INTO events VALUES($1,COALESCE((SELECT installation_id FROM wa_sessions WHERE id=$3),$2),$3,$4,$5,now())',[id,session.installation_id,session.id,kind,JSON.stringify(payload)]);await tx.query("INSERT INTO deliveries(id,event_id,endpoint_id) SELECT gen_random_uuid(),$1,id FROM webhook_endpoints WHERE wa_serves($2::uuid,installation_id) AND enabled=true AND billing_source_id IS NULL",[id,session.id]);});
 }
 async function record(session:any,m:any,emit:boolean){
  if(!m.id||!session.archive_id)return;

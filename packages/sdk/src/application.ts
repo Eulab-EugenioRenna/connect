@@ -3,11 +3,14 @@ import {createRemoteJWKSet,jwtVerify} from 'jose';
 import {ConnectOnboardingSource,ConnectOnboardingError,ConnectServer,ConnectApiError} from './server.js';
 import type {ApplicationTeamUserInput,ApplicationTeamUserResult} from './server.js';
 export {ConnectApiError} from './server.js';
+import {ConnectBilling} from './billing.js';
 export type {ApplicationTeamUserInput,ApplicationTeamUserResult} from './server.js';
 import type {AuthorizedConnectContext,OnboardingRequestStatus,AppOnboardingActivationRequest,OnboardingNextAction,DeploymentMetadata,ApprovedApplicationConfiguration} from './server.js';
 import type {AccessResult,FunctionMatrix} from './functions.js';
 import type {ConnectApplicationStore,ConnectStoreTransaction} from './application-store.js';
 export * from './application-store.js';
+export {ConnectBilling,ConnectBillingError,defineBilling,parseBillingEvent} from './billing.js';
+export type {BillingSubscription,BillingEvent,BillingDeclaration,BillingMatrix,CheckoutInput,ChangeInput} from './billing.js';
 export const connectConsentVersion='2026-10-21-mandatory-v1';
 export type ConnectApplicationErrorCode='invalid_configuration'|'invalid_credentials'|'invalid_context'|'invalid_flow'|'invalid_consent'|'invalid_password'|'access_denied'|'session_expired'|'provider_unavailable'|'provision_conflict';
 export type ConnectCallbackStage='flow'|'token_exchange'|'id_token'|'context'|'authorization'|'handoff';
@@ -54,6 +57,8 @@ export class ConnectApplication {
   try{return await new ConnectApplication(config).diagnose(email);}catch{return {checks:[{code:'configuration',status:'failed'},{code:'discovery',status:'not_checked'},{code:'source',status:'not_checked'},{code:'authorization',status:'not_checked'}]};}
  }
  readonly source:ConnectOnboardingSource;
+ /** Pagamenti tramite Connect (docs/PAGAMENTI.md), con la stessa credenziale della sorgente. */
+ readonly billing:ConnectBilling;
  get catalog():FunctionMatrix{return {...this.config.catalog,appId:this.settings?.appId||this.plannedAppId||this.config.appId};}
  private readonly key:Buffer;
  private jwks?:ReturnType<typeof createRemoteJWKSet>;
@@ -71,6 +76,7 @@ export class ConnectApplication {
    this.ttl=config.sessionTtlSeconds??28800;if(this.ttl<60||this.ttl>604800)fail('invalid_configuration');
   }catch{fail('invalid_configuration');}
   this.key=Buffer.from(config.encryptionKey,'hex');this.prefix=(new URL(config.appOrigin).protocol==='https:'?'__Host-':'')+'connect_'+digest(config.sourceId+':'+config.appId).slice(0,12);
+  this.billing=new ConnectBilling({apiUrl:config.apiUrl,sourceId:config.sourceId,secret:config.presenter?.secret||config.sourceSecret!,presenterId:config.presenter?.id});
   this.source=new ConnectOnboardingSource({apiUrl:config.apiUrl,sourceId:config.sourceId,appId:config.appId,secret:config.presenter?.secret||config.sourceSecret!,presenterId:config.presenter?.id,deployment:config.presenter?.deployment});
   if(config.issuer&&config.clientId&&config.redirectUri)this.settings={sourceId:config.sourceId,appId:config.appId,issuer:config.issuer,clientId:config.clientId,redirectUri:config.redirectUri,clientSecret:config.clientSecret};
  }

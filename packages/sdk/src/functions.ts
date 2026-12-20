@@ -1,6 +1,6 @@
 export const functionCatalogPath='/.well-known/eulab-connect.json';
 export interface AppFunction {key:string;name:string;description?:string}
-export interface FunctionMatrix {schemaVersion:1;appId:string;version:number;functions:AppFunction[]}
+export interface FunctionMatrix {schemaVersion:1|2;appId:string;version:number;functions:AppFunction[]}
 export interface AccessResult {installationId:string;appId:string|null;subject:string|null;localUserId:string|null;canLogin:boolean;reason:string;functions:AppFunction[];catalogVersion:number;functionsStatus:'pending'|'last_valid'|'ready'}
 export interface ConnectUser {subject:string;localUserId:string;displayName:string;roles:{id:string;name:string}[]}
 export interface TeamFunction {key:string;name:string;delegable:boolean}

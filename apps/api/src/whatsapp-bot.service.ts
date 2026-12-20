@@ -108,6 +108,6 @@ export class WhatsAppBotService {
   await tx.query(`INSERT INTO outbox(id,installation_id,session_id,idempotency_key,request_hash,payload,actor,authorization_cipher,bot_archive_id,bot_revision) VALUES($1,$2,$3,$4,$5,$6,$7,'',$8,$9) ON CONFLICT(installation_id,idempotency_key) DO NOTHING`,[outboxId,session.installation_id,session.id,`bot-${message.id}`,hash(JSON.stringify(payload)),JSON.stringify(payload),bot.actor,session.archive_id,bot.revision]);
   const eventId=randomUUID(),kind=result.completed?'bot.completed':'bot.step';
   await tx.query('INSERT INTO events(id,installation_id,session_id,kind,payload) VALUES($1,$2,$3,$4,$5)',[eventId,session.installation_id,session.id,kind,JSON.stringify({archiveId:session.archive_id,revision:bot.revision,chatId:message.chat_id,messageId:message.id,outboxId,nodeId:result.state?.nodeId||null,answers:result.answers,outcome:result.outcome||null})]);
-  await tx.query('INSERT INTO deliveries(id,event_id,endpoint_id) SELECT gen_random_uuid(),$1,id FROM webhook_endpoints WHERE wa_serves($2::uuid,installation_id) AND enabled=true',[eventId,session.id]);
+  await tx.query('INSERT INTO deliveries(id,event_id,endpoint_id) SELECT gen_random_uuid(),$1,id FROM webhook_endpoints WHERE wa_serves($2::uuid,installation_id) AND enabled=true AND billing_source_id IS NULL',[eventId,session.id]);
  }
 }

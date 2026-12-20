@@ -80,10 +80,18 @@ try {
       await db.query(await readFile('infra/postgres/018-whatsapp-history-per-number.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('018')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='019'")).rowCount) {
+      await db.query(await readFile('infra/postgres/019-billing.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('019')");
+    }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='020'")).rowCount) {
+      await db.query(await readFile('infra/postgres/020-billing-subscriptions.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('020')");
+    }
     if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='021'")).rowCount) {
       await db.query(await readFile('infra/postgres/021-whatsapp-condivisa.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('021')");
     }
   });
-  console.log('Migrazioni 001–018 e 021 verificate');
+  console.log('Migrazioni 001–021 verificate');
 } finally { await database.onModuleDestroy(); }

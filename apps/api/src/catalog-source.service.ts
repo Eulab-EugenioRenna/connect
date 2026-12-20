@@ -2,11 +2,12 @@ import {Injectable,OnApplicationBootstrap,OnModuleDestroy,BadRequestException,Co
 import {Database,audit} from './database.js';
 import {CatalogService} from './catalog.service.js';
 import {CatalogReader} from './catalog-reader.js';
+import {BillingCatalogService} from './billing-catalog.service.js';
 import {defaultCatalogUrl} from './function-matrix.js';
 @Injectable()
 export class CatalogSourceService implements OnApplicationBootstrap,OnModuleDestroy {
  private timer?:ReturnType<typeof setInterval>;private scanning=false;private readonly pending=new Map<string,Promise<unknown>>();
- constructor(private readonly db:Database,private readonly catalogs:CatalogService,private readonly reader:CatalogReader){}
+ constructor(private readonly db:Database,private readonly catalogs:CatalogService,private readonly reader:CatalogReader,private readonly billing:BillingCatalogService){}
  async validateUrl(appId:string,value:string,installationId?:string){
   let url:URL;try{url=new URL(value);}catch{throw new BadRequestException('URL matrice non valido');}
   if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.hash)throw new BadRequestException('URL matrice non valido');
@@ -27,7 +28,10 @@ export class CatalogSourceService implements OnApplicationBootstrap,OnModuleDest
   if(this.pending.has(id))return this.pending.get(id);
   const task=(async()=>{
    const [app]=await this.db.query('SELECT catalog_url FROM applications WHERE id=$1',[id]);if(!app?.catalog_url)throw new BadRequestException('URL matrice non configurato');const url=app.catalog_url;
-   try{await this.validateUrl(id,url);const result=await this.catalogs.importMatrix(id,url,await this.reader.read(url),actor);return {ok:true,url,...result};}
+   try{await this.validateUrl(id,url);const result=await this.catalogs.importMatrix(id,url,await this.reader.read(url),actor);
+    // In prova il catalogo di vendita va su Stripe da solo; un errore resta in billing_catalogs e non ferma le funzioni.
+    const billing=await this.billing.publish(id,actor,{auto:true}).catch((e:unknown)=>({published:false,reason:e instanceof Error?e.message:'errore'}));
+    return {ok:true,url,...result,billing};}
    catch(error){const message=error instanceof Error?error.message:'Lettura matrice non riuscita';await this.db.query('UPDATE applications SET catalog_checked_at=now(),catalog_sync_error=$3 WHERE id=$1 AND catalog_url=$2',[id,url,message.slice(0,500)]);return {ok:false,url,error:message};}
   })().finally(()=>this.pending.delete(id));this.pending.set(id,task);return task;
  }

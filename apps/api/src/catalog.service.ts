@@ -5,9 +5,10 @@ import {parse,catalogSchema} from './validation.js';
 import {functionMatrixSchema} from './function-matrix.js';
 import {hash} from './security.js';
 import {z} from 'zod';
+import {BillingCatalogService} from './billing-catalog.service.js';
 @Injectable()
 export class CatalogService {
- constructor(private readonly db:Database){}
+ constructor(private readonly db:Database,private readonly billing:BillingCatalogService){}
  private async apply(tx:PoolClient,id:string,b:z.infer<typeof catalogSchema>,actor:string,flatten=false,sourceDocument?:unknown){
   for(const f of b.features)await tx.query('INSERT INTO features(app_id,key,name) VALUES($1,$2,$3) ON CONFLICT(app_id,key) DO UPDATE SET name=$3,active=true',[id,f.key,f.name]);
   for(const p of b.permissions){
@@ -41,6 +42,7 @@ export class CatalogService {
    if(matrix.version===app.catalog_source_version&&digest!==app.catalog_source_hash)throw new ConflictException('Matrice modificata senza incrementare la versione');
    const changed=digest!==app.catalog_source_hash;
    if(changed)await this.apply(tx,id,{version:app.catalog_version+1,features:matrix.functions.map(f=>({key:f.key,name:f.name})),permissions:matrix.functions.map(f=>({key:f.key,name:f.name,feature:f.key}))},actor,true,matrix);
+   if(changed&&matrix.billing!==undefined)await this.billing.declare(tx,id,matrix.billing,matrix.functions.map(f=>f.key),matrix.version,actor);
    await tx.query('UPDATE applications SET catalog_source_version=$2,catalog_source_hash=$3,catalog_synced_at=now(),catalog_checked_at=now(),catalog_sync_error=null WHERE id=$1',[id,matrix.version,digest]);
    return {changed,version:matrix.version,functions:matrix.functions};
   });
