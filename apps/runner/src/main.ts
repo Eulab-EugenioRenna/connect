@@ -7,6 +7,7 @@ import {providerReason} from './openwa.js';
 import {runProviderOperation} from './provider-operation.js';
 import 'reflect-metadata';
 import {WhatsAppBotService} from '../../api/src/whatsapp-bot.service.js';
+import {pruneLogs} from '../../api/src/log-retention.js';
 import {recoverMedia} from './recover-media.js';
 import {purgeWhatsApp} from '../../api/src/whatsapp-purge.js';
 import {randomUUID} from 'node:crypto';
@@ -146,5 +147,8 @@ const renew=setInterval(async()=>{
 await recoverInterruptedOutbox(db,runner);
 await db.query("UPDATE wa_operations SET state='uncertain',error='Runner interrotto durante operazione; nessuna ripetizione automatica' WHERE state='running' AND session_id IN (SELECT id FROM wa_sessions WHERE runner_id=$1)",[runner]);
 await tick();const timer=setInterval(()=>{void tick().catch(()=>console.error('Dispatcher non disponibile'));},5000);
-async function shutdown(){stopping=true;clearInterval(timer);clearInterval(renew);await adapter.cancelPending();await Promise.allSettled([...clients.values()].map(c=>c.kill()));for(const id of [...leases.keys()])await release(id);await redis.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end",1,`runner-owner:${runner}`,runnerToken);await worker.close();await hookWorker.close();await queue.close();await hooks.close();await redis.quit();await db.onModuleDestroy();process.exit(0);}
+// Pulizia dei registri: errori risolti e log vecchi (log-retention.ts), dopo un minuto e poi ogni ora.
+const prune=async()=>{try{const r=await pruneLogs(db);if(r&&Object.values(r).some(Boolean))console.log('[pulizia-log]',JSON.stringify(r));}catch(e){console.error('[pulizia-log] non riuscita',(e as Error).message);}};
+const pruneStart=setTimeout(()=>void prune(),60_000),pruneTimer=setInterval(()=>void prune(),3600_000);
+async function shutdown(){stopping=true;clearInterval(timer);clearTimeout(pruneStart);clearInterval(pruneTimer);clearInterval(renew);await adapter.cancelPending();await Promise.allSettled([...clients.values()].map(c=>c.kill()));for(const id of [...leases.keys()])await release(id);await redis.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end",1,`runner-owner:${runner}`,runnerToken);await worker.close();await hookWorker.close();await queue.close();await hooks.close();await redis.quit();await db.onModuleDestroy();process.exit(0);}
 process.on('SIGTERM',()=>void shutdown());process.on('SIGINT',()=>void shutdown());

@@ -46,4 +46,10 @@ if dc ps --status running --services | grep -qx runner; then
 fi
 
 chmod 600 "$BACKUP_DIR"/connect-"$STAMP"-*
+
+# Rotazione: restano gli ultimi CONNECT_BACKUP_KEEP backup (default 3), prima si accumulavano (19 GB al 20/12/2026).
+KEEP="${CONNECT_BACKUP_KEEP:-3}"
+ls -1t "$BACKUP_DIR"/connect-*.dump 2>/dev/null | tail -n +"$((KEEP + 1))" | while read -r old; do
+  rm -f "$old" "${old%.dump}-profiles.tar.gz"; echo "Backup vecchio rimosso: $(basename "$old")"
+done
 echo "Backup completato: $DB_FILE ($(du -h "$DB_FILE" | cut -f1))"
