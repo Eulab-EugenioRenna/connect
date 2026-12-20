@@ -219,7 +219,7 @@ Cosa fa il prodotto quando riceve l'evento:
 
 1. verifica la firma; se non torna, `401`;
 2. se ha già visto `x-eulab-event-id`, risponde `200` e basta;
-3. se `subscription.version` è minore o uguale a quella salvata per quel `localTenantId`, risponde `200` e basta;
+3. se `subscription.version` è minore o uguale a quella salvata per quel `customerId`, risponde `200` e basta;
 4. altrimenti salva l'oggetto così com'è e allinea il proprio stato (piano dei menu, componenti aggiuntivi, area cliente aperta o chiusa secondo `access`);
 5. risponde `200`.
 
@@ -239,6 +239,8 @@ CONNECT_SOURCE_ID=menu-ai-production
 CONNECT_SOURCE_SECRET=…        # credenziale backend della sorgente
 CONNECT_WEBHOOK_SECRET=…       # per verificare gli eventi di Connect
 ```
+
+Per l'accesso (§ 10) servono in più le impostazioni della facciata applicativa (`ConnectApplication`): store PostgreSQL del prodotto, chiave di cifratura, adattatori `verifyLegacy`, `provision`, `restrict`. Elenco completo in `packages/sdk/INTEGRATION.md`.
 
 Il prodotto comunica a Connect: l'indirizzo del proprio ricevitore di eventi e le origini ammesse per `successUrl`, `cancelUrl`, `returnUrl`.
 
