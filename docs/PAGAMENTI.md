@@ -1,6 +1,6 @@
 # Pagamenti: contratto fra Stripe, Connect e i prodotti EULAB
 
-Versione **1 (bozza del 20/12/2026, catalogo dichiarato dal prodotto)**. È l'unico testo di riferimento: Connect e i prodotti (Menu AI per primo, poi ALORA e NEXORA) si scrivono contro questo file. Chi ha bisogno di cambiarlo lo cambia qui, prima del codice.
+Versione **1 (bozza del 20/12/2026: catalogo dichiarato dal prodotto, una password sola in Connect)**. È l'unico testo di riferimento: Connect e i prodotti (Menu AI per primo, poi ALORA e NEXORA) si scrivono contro questo file. Chi ha bisogno di cambiarlo lo cambia qui, prima del codice.
 
 Stato: contratto da confermare con Eugenio; lato Connect non ancora implementato (task EUL-2019 e EUL-2020).
 
@@ -11,7 +11,8 @@ Stato: contratto da confermare con Eugenio; lato Connect non ancora implementato
 3. **Il prodotto decide cosa mostrare, Connect decide se si entra.** Il prodotto apre o chiude l'area cliente guardando un solo campo: `access`.
 4. Il catalogo (piani, componenti aggiuntivi, prezzi e funzioni comprese) lo **dichiara il prodotto**, come oggi dichiara le funzioni; Connect lo approva e lo pubblica su Stripe. Il prodotto usa solo i **codici**, mai gli ID di Stripe.
 5. Gli eventi sono a stato pieno e si possono riapplicare: ogni evento porta tutta la situazione dell'abbonamento, non una differenza.
-6. La vendita a contratto usa lo stesso modello: un abbonamento con `source: "contract"`, inserito dall'admin di Connect, produce gli stessi eventi.
+6. **Una password sola, in Connect.** Il prodotto non conserva password: il login è «Accedi con EULAB» (SSO) e il prodotto tiene solo il profilo locale (§ 10).
+7. La vendita a contratto usa lo stesso modello: un abbonamento con `source: "contract"`, inserito dall'admin di Connect, produce gli stessi eventi.
 
 ## 2. Nomi e identificativi
 
@@ -19,13 +20,14 @@ Stato: contratto da confermare con Eugenio; lato Connect non ancora implementato
 |---|---|---|
 | `appId` | il prodotto, in Connect | `menu-ai`, `alora` |
 | `sourceId` | il deployment del prodotto che parla con Connect (credenziale backend) | `menu-ai-production` |
-| `localTenantId` | il cliente pagante **come lo conosce il prodotto**. Stabile, mai riusato | in Menu AI: l'id dell'utente cliente titolare |
-| `customerId` | l'azienda in Connect (uuid). La crea Connect, il prodotto la conserva | |
+| `customerId` | l'azienda cliente in Connect (uuid). **È la chiave dell'abbonamento** | |
+| `localTenantId` | la stessa azienda dentro il prodotto. Per un cliente nuovo lo assegna Connect all'attivazione e il prodotto lo crea in `provision()` (§ 10); per un cliente migrato è quello che il prodotto aveva già | `tenant-3f…` |
+| `activationRequestId` | la richiesta di attivazione di un cliente nuovo, prima del pagamento (§ 10) | |
 | `plan` | codice del piano, minuscolo | `base`, `pro`, `premium` |
 | `cycle` | `month` oppure `year` | |
 | `addons` | codici dei componenti aggiuntivi attivi | `["design-pro"]` |
 
-`localTenantId` → `customerId` è un legame esplicito creato da Connect al primo pagamento riuscito. Non si deduce mai da email o nome.
+Il legame `localTenantId` ↔ `customerId` è esplicito e lo tiene Connect (lo stesso delle pratiche di attivazione e migrazione). Non si deduce mai da email o nome.
 
 ## 3. Catalogo: lo dichiara il prodotto, come le funzioni
 
@@ -90,24 +92,24 @@ Chiamate **solo dal backend** del prodotto, mai dal browser.
 
 ### 4.1 `POST /v1/billing/checkout`
 
-Avvia il primo pagamento di un cliente.
+Avvia il pagamento. Due forme, mai insieme:
 
 ```json
-{
-  "localTenantId": "u_8f3a",
-  "tenantName": "Pizzeria Da Mario",
-  "owner": { "localUserId": "u_8f3a", "email": "mario@example.it", "firstName": "Mario", "lastName": "Rossi" },
-  "plan": "pro",
-  "cycle": "month",
-  "addons": ["design-pro"],
-  "successUrl": "https://menu.example/pagamento/esito?checkout={CHECKOUT_ID}",
-  "cancelUrl": "https://menu.example/pagamento?annullato=1"
-}
+{ "activationRequestId": "9c1e…", "plan": "pro", "cycle": "month", "addons": ["design-pro"],
+  "successUrl": "https://menu.example/pagamento/esito?checkout={CHECKOUT_ID}", "cancelUrl": "https://menu.example/pagamento?annullato=1" }
 ```
+
+cliente **nuovo**: la richiesta di attivazione creata alla registrazione (§ 10). Email e nome del titolare li prende Connect dalla richiesta.
+
+```json
+{ "localTenantId": "tenant-3f…", "plan": "pro", "cycle": "month", "addons": [], "successUrl": "…", "cancelUrl": "…" }
+```
+
+cliente **già attivo** senza abbonamento (per esempio un cliente migrato, o uno che aveva disdetto).
 
 Risposta `201`: `{ "checkoutId": "co_…", "url": "https://checkout.stripe.com/…", "expiresAt": "…" }`. Il prodotto manda il cliente su `url`. `{CHECKOUT_ID}` in `successUrl` viene sostituito da Connect. `successUrl` e `cancelUrl` devono stare su un'origine registrata per la sorgente.
 
-Se il cliente ha già un abbonamento con `access: true` → `409 already_subscribed` (si usa `change`).
+Errori: `409 already_subscribed` se c'è già un abbonamento con `access: true` (si usa `change`); `409 billing_disabled` se la vendita online dell'app è spenta; `404` se la richiesta di attivazione o il `localTenantId` non appartengono alla sorgente.
 
 ### 4.2 `POST /v1/billing/checkout/confirm`
 
@@ -117,15 +119,15 @@ Serve al ritorno del cliente dalla pagina di pagamento, se l'evento non è ancor
 
 ### 4.3 `POST /v1/billing/change`
 
-`{ "localTenantId": "u_8f3a", "plan": "premium", "cycle": "year", "addons": [] }` (si manda la situazione **voluta**, completa).
+`{ "localTenantId": "tenant-3f…", "plan": "premium", "cycle": "year", "addons": [] }` (si manda la situazione **voluta**, completa).
 
 Connect aggiorna le righe dell'abbonamento; conguagli e date li calcola Stripe. Risposta `200` con l'oggetto § 6 aggiornato; lo stesso stato arriva anche come evento. Se il cambio richiede un pagamento che il cliente deve confermare, la risposta ha in più `"actionUrl"`.
 
 ### 4.4 `POST /v1/billing/portal`
 
-`{ "localTenantId": "u_8f3a", "returnUrl": "https://menu.example/app/impostazioni" }` → `{ "url": "…" }`. Portale di Stripe per carta, fatture e disdetta.
+`{ "localTenantId": "tenant-3f…", "returnUrl": "https://menu.example/app/impostazioni" }` → `{ "url": "…" }`. Portale di Stripe per carta, fatture e disdetta.
 
-### 4.5 `GET /v1/billing/subscription?localTenantId=u_8f3a`
+### 4.5 `GET /v1/billing/subscription?localTenantId=tenant-3f…`
 
 L'oggetto § 6, oppure `404 no_subscription`. È la lettura di riallineamento: il prodotto la usa all'avvio, dopo un errore, o quando sospetta di aver perso un evento.
 
@@ -133,21 +135,27 @@ L'oggetto § 6, oppure `404 no_subscription`. È la lettura di riallineamento: i
 
 `POST https://connect.eulab.cloud/v1/billing/stripe/webhook`, firma di Stripe verificata sul corpo grezzo. Eventi usati: `checkout.session.completed`, `customer.subscription.created|updated|deleted`, `invoice.paid`, `invoice.payment_failed`. Ogni evento Stripe viene applicato una sola volta (registro per id evento) e l'ordine non conta: Connect rilegge sempre l'abbonamento da Stripe prima di scrivere.
 
-Al **primo pagamento riuscito** di un `localTenantId`, Connect da solo:
+Al **primo pagamento riuscito** di un cliente nuovo (`activationRequestId`), Connect completa da solo la pratica di attivazione, la stessa che oggi esegue un amministratore:
 
-1. crea l'azienda (`customerId`) e il legame `sourceId + localTenantId → customerId`;
-2. crea la licenza dell'app, attiva, con le funzioni del piano;
-3. registra il titolare (`owner`) come persona di riferimento dell'azienda;
+1. crea l'azienda (`customerId`) e il suo `localTenantId` per il prodotto;
+2. crea l'identità Connect del titolare con la password scelta alla registrazione, collegata al suo utente locale, con il ruolo `owner` e tutte le funzioni del piano;
+3. crea la licenza dell'app, attiva, con le funzioni del piano e degli addon;
 4. scrive tutto nel registro operazioni.
 
-Questa attivazione senza amministratore vale **solo** per le app con la vendita online abilitata in Connect; per le altre resta la pratica con l'ok manuale.
+Valgono le regole delle pratiche: nessuna unione per email (se l'email ha già un'identità Connect, la pratica si ferma e chiede un amministratore; il pagamento resta valido e l'evento arriva con `access: true` appena risolta), password rifiutata dalle regole di sicurezza = `contact_admin`.
+
+Questa attivazione senza amministratore vale **solo** per le app con la vendita online accesa in Connect; per le altre resta la pratica con l'ok manuale.
+
+## 5.1 Funzioni e ruoli dopo il pagamento
+
+Il piano decide le funzioni **comprate** dalla licenza; ogni cambio di piano o di addon le aggiorna. Una funzione che esce dal piano viene tolta anche dai ruoli dell'azienda. Il titolare dà ruoli alla squadra solo dentro le funzioni comprate.
 
 ## 6. L'abbonamento, come lo vede il prodotto
 
 ```json
 {
   "appId": "menu-ai",
-  "localTenantId": "u_8f3a",
+  "localTenantId": "tenant-3f…",
   "customerId": "6b0e…",
   "version": 7,
   "source": "stripe",
@@ -234,9 +242,23 @@ CONNECT_WEBHOOK_SECRET=…       # per verificare gli eventi di Connect
 
 Il prodotto comunica a Connect: l'indirizzo del proprio ricevitore di eventi e le origini ammesse per `successUrl`, `cancelUrl`, `returnUrl`.
 
-## 10. Accesso con Connect (SSO)
+## 10. Accesso: una password sola, in Connect
 
-È un contratto a parte, già esistente: `packages/sdk/INTEGRATION.md` (`@eulab/connect`, `ConnectApplication`), lo stesso usato da ALORA. I pagamenti di questo file funzionano anche prima dell'SSO. Quando il prodotto adotta l'SSO, la persona registrata come `owner` diventa l'identità del titolare e le persone aggiunte dal cliente passano da `POST /v1/users/mirror`, dentro il numero di utenti previsto dal piano.
+Decisione di Eugenio (20/12/2026): **la password vive solo in Connect**. Il prodotto non salva password né hash; il login è «Accedi con EULAB» e il prodotto tiene il **profilo locale** (dati dell'azienda, menu, impostazioni) collegato all'identità Connect. Una password per tutti i prodotti EULAB, e togliere un accesso vale subito ovunque.
+
+Il prodotto usa la facciata applicativa di `@eulab/connect` (`ConnectApplication`, vedi `packages/sdk/INTEGRATION.md`), la stessa di ALORA. I tre casi:
+
+**Cliente nuovo: registrazione, pagamento, accesso.**
+1. Il modulo di registrazione del prodotto raccoglie nome dell'attività, nome, cognome, email e password, e chiama `activation.submit({kind:'activation',companyName,applicant,initialPassword,consentVersion,idempotencyKey},ctx)`. La password passa dal backend del prodotto a Connect, cifrata e con scadenza; il prodotto non la salva. Risposta: `requestId` (= `activationRequestId`).
+2. Il prodotto chiama il pagamento (§ 4.1) con `activationRequestId` e manda il cliente su Stripe.
+3. Pagato: Connect completa l'attivazione (§ 5) e manda l'evento (§ 7).
+4. Il cliente entra con «Accedi con EULAB», **email e password scelte alla registrazione**. Al primo accesso `provision()` del prodotto crea il profilo locale con `localTenantId` e `localUserId` assegnati da Connect.
+
+**Cliente già registrato nel prodotto (prima di Connect).** Al login `auth.signIn({email,password})` risponde `migration_required`: il cliente dà il consenso e **la password che usava diventa la sua password Connect**; il profilo locale resta quello di prima. Poi, se non ha un abbonamento, `checkout` con il suo `localTenantId`.
+
+**Persone della squadra.** Le aggiunge il titolare dal prodotto con `application.team.createUser(sessionId,input)`: identità Connect collegata al profilo locale, ruolo scelto, dentro le funzioni comprate e il numero di utenti del piano.
+
+Il kit `@eulab/connect` 0.15 aggiunge i metodi dei pagamenti (`application.billing.checkout|confirm|change|portal|subscription`) e i tipi del catalogo e dell'evento: il prodotto li usa invece delle chiamate HTTP del § 4, che restano il riferimento.
 
 ## 11. Pensato per EULAB One (pacchetto, in futuro)
 
