@@ -192,3 +192,16 @@ td:has(>.table-actions){text-align:right}
 .wa-choose{border:1px solid var(--line);border-radius:16px;padding:14px 18px;margin:0;display:flex;flex-direction:column;gap:10px}
 .wa-choose legend{padding:0 6px;font-size:12px;color:var(--muted)}
 .wa-check{display:flex;align-items:center;gap:10px;cursor:pointer}.wa-check input{accent-color:var(--lime);width:16px;height:16px}
+/* Login dell'admin: il pulsante resta al centro (la regola «pulsanti in basso a destra» vale per i moduli, non qui). */
+.login-card>.btn{display:flex;width:100%;margin:28px 0 0;justify-content:center}
+/* Pagamenti */
+.pay-checks{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.pay-check{display:flex;gap:12px;align-items:flex-start;padding:16px;border:1px solid var(--line-soft);border-radius:16px;background:var(--surface-2)}
+.pay-check>div{display:flex;flex-direction:column;gap:3px}.pay-check small{line-height:1.45}
+.pay-dot{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700}
+.pay-dot.ok{background:var(--lime);color:#000}.pay-dot.ko{background:var(--red-bg);color:var(--red);border:1px solid var(--red-line)}
+.pay-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.pay-kpi{display:flex;flex-direction:column;gap:8px;padding:22px;border:1px solid var(--line);border-radius:22px;background:var(--surface)}
+.pay-kpi strong{font-family:var(--serif);font-style:italic;font-weight:400;font-size:40px;color:var(--lime);line-height:1}.pay-kpi strong.warn{color:var(--red)}
+@media(max-width:1100px){.pay-kpis{grid-template-columns:repeat(2,1fr)}}@media(max-width:760px){.pay-kpis{grid-template-columns:1fr}}
+.login{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px}

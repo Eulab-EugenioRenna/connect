@@ -78,6 +78,15 @@ export class StripeGateway {
   const inv=s.latest_invoice&&typeof s.latest_invoice!=='string'?s.latest_invoice:null;
   return {pending:!!s.pending_update,actionUrl:s.pending_update&&inv?.hosted_invoice_url?inv.hosted_invoice_url:null};
  }
+ /** Verifica della connessione per la pagina Pagamenti: account, webhook di Connect su Stripe. Mai segreti. */
+ async health(webhookUrl:string){
+  const s=this.stripe();
+  const account=await s.accounts.retrieveCurrent();
+  let webhook:{id:string;status:string;events:number;apiVersion:string|null}|null=null,webhookError:string|null=null;
+  try{const list=await s.webhookEndpoints.list({limit:100});const w=list.data.find(e=>e.url===webhookUrl);
+   webhook=w?{id:w.id,status:w.status,events:w.enabled_events.length,apiVersion:w.api_version??null}:null;}catch(e:any){webhookError=e?.message||'non leggibile';}
+  return {account:{id:account.id,name:account.settings?.dashboard?.display_name||account.business_profile?.name||'',chargesEnabled:!!account.charges_enabled,payoutsEnabled:!!account.payouts_enabled,country:account.country||'',currency:account.default_currency||''},webhook,webhookError};
+ }
  async portal(customer:string,returnUrl:string){
   // Portale di Connect (carta, fatture, disdetta a fine periodo; i cambi di piano passano da Connect), non quello predefinito dell'account.
   const configuration=process.env.STRIPE_PORTAL_CONFIGURATION||undefined;
