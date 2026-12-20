@@ -176,3 +176,16 @@ td:has(>.table-actions){text-align:right}
 .people-table tr:last-child{border-bottom:0}.people-table tr:first-child{padding-top:0}
 .card-foot{justify-content:stretch}.card-foot .btn{flex:1;justify-content:center}
 }
+/* Il tuo WhatsApp (profilo): un numero, l'elenco delle app con l'interruttore. */
+.wa-me .wa-pair{display:flex;flex-direction:column;align-items:flex-start;gap:14px;padding:22px;border:1px solid var(--lime-line);border-radius:18px;background:var(--lime-bg)}
+.wa-me .wa-pair .qr{width:240px;height:240px;padding:10px}
+.wa-code{font-family:var(--mono);font-size:34px;letter-spacing:.18em;color:var(--lime)}
+.wa-number{display:flex;flex-direction:column;gap:6px}.wa-number strong{font-size:26px;font-weight:550;letter-spacing:-.4px;color:var(--ink)}
+.wa-apps{display:flex;flex-direction:column;border-top:1px solid var(--line)}
+.wa-app{display:flex;align-items:center;gap:14px;padding:14px 0;border-bottom:1px solid var(--line-soft)}
+.wa-app-icon{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:var(--lime);color:#000;font-weight:700;font-size:15px;overflow:hidden;flex:none}
+.wa-app-icon.real{background:#fff;padding:6px}.wa-app-icon img{width:100%;height:100%;object-fit:contain}
+.wa-app-name{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+.wa-toggle{display:flex;align-items:center;gap:12px}
+.wa-start form{display:flex;flex-direction:column;gap:14px}
+.wa-app:last-child{border-bottom:0}

@@ -50,13 +50,13 @@ export class WhatsAppRealtimeService implements OnModuleDestroy {
   return {manage:(await this.policy.check(active,installationId,'whatsapp.manage')).allowed};
  }
  async snapshot(installationId:string,manage:boolean){
-  const sessions=await this.db.query(`SELECT s.id,s.created_at,s.number,s.state,s.archive_id,s.runner_id,s.closed_at,s.delete_requested,s.sync_count,s.sync_status,s.sync_limit,COALESCE(r.heartbeat_at>now()-interval '20 seconds',false) AS runner_online,CASE WHEN $2 AND s.state='pairing' THEN s.qr ELSE NULL END AS qr FROM wa_sessions s LEFT JOIN runners r ON r.id=s.runner_id WHERE s.installation_id=$1 ORDER BY s.created_at DESC`,[installationId,manage]);
+  const sessions=await this.db.query(`SELECT s.id,s.created_at,s.number,s.state,s.archive_id,s.runner_id,s.closed_at,s.delete_requested,s.sync_count,s.sync_status,s.sync_limit,COALESCE(r.heartbeat_at>now()-interval '20 seconds',false) AS runner_online,CASE WHEN $2 AND s.state='pairing' THEN s.qr ELSE NULL END AS qr FROM wa_sessions s LEFT JOIN runners r ON r.id=s.runner_id WHERE wa_serves(s.id,$1::uuid) ORDER BY s.created_at DESC`,[installationId,manage]);
   const outbox=await this.db.query('SELECT id,session_id,state,provider_id,error,created_at FROM outbox WHERE installation_id=$1 ORDER BY created_at DESC LIMIT 200',[installationId]);
   const bots=await this.db.query('SELECT b.archive_id,b.revision,b.enabled FROM wa_bots b JOIN wa_archives a ON a.id=b.archive_id WHERE a.installation_id=$1',[installationId]);
   return {sessions,outbox,bots};
  }
  async events(installationId:string,since:Date,seen:string[]){
-  const rows=await this.db.query(`SELECT id,session_id,kind,payload,created_at FROM events WHERE installation_id=$1 AND created_at>=$2 AND NOT (id=ANY($3::uuid[])) AND kind=ANY($4::text[]) ORDER BY created_at,id LIMIT 200`,[installationId,since,seen,eventKinds]);
+  const rows=await this.db.query(`SELECT id,session_id,kind,payload,created_at FROM events WHERE (installation_id=$1 OR wa_serves(session_id,$1::uuid)) AND created_at>=$2 AND NOT (id=ANY($3::uuid[])) AND kind=ANY($4::text[]) ORDER BY created_at,id LIMIT 200`,[installationId,since,seen,eventKinds]);
   return rows.map(event=>({...event,payload:realtimePayload(event.payload)}));
  }
  attach(server:Server){

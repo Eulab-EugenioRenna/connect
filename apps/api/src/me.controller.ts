@@ -36,6 +36,8 @@ export class MeController {
   };
  }
 
+ /** Le app che la persona può aprire, con l'icona: usate anche dal WhatsApp personale. */
+ portalApplications(subject:string){return this.applications(subject);}
  private async applications(subject:string):Promise<PortalApplication[]>{
   const rows=await this.db.query(`SELECT i.id,i.app_id,a.name AS app_name,a.description,i.customer_id,c.name AS customer_name,i.domain,i.base_path,
     (lk.local_user_id IS NOT NULL) AS linked

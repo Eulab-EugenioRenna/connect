@@ -48,6 +48,7 @@ export async function harness(settings={}){
  await pg.exec(await readFile('infra/postgres/018-whatsapp-history-per-number.sql','utf8'));
  await pg.exec(await readFile('infra/postgres/019-billing.sql','utf8'));
  await pg.exec(await readFile('infra/postgres/020-billing-subscriptions.sql','utf8'));
+ await pg.exec(await readFile('infra/postgres/021-whatsapp-condivisa.sql','utf8'));
  const store={query:async(sql,params=[])=> (await pg.query(sql,params)).rows,transaction:async fn=>pg.transaction(async tx=>fn({query:async(sql,params=[])=>{const r=await tx.query(sql,params);return {...r,rowCount:r.rowCount??r.affectedRows??r.rows.length};}})),onModuleDestroy:async()=>{}};
  const {AppModule,configureApp}=await import('../dist/server/apps/api/src/app.js');const {Database}=await import('../dist/server/apps/api/src/database.js');
  let readCatalog=async()=>{throw new Error('Fonte di test non disponibile');};

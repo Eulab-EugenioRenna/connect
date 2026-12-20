@@ -50,7 +50,7 @@ export class AutomationService {
    if(old){if(old.request_hash!==digest)throw new ConflictException('idempotency_conflict');await this.requireCurrent(old,tx);return {delegation:delegationView(old),credential:unseal(old.credential_cipher)};}
    const expires=new Date(input.expiresAt).getTime();
    if(expires<=Date.now()||expires>Date.now()+366*86400000)throw new BadRequestException('Scadenza richiesta entro 366 giorni');
-   if(input.archiveId&&!(await tx.query('SELECT id FROM wa_archives WHERE id=$1 AND installation_id=$2',[input.archiveId,i])).rows.length)throw new NotFoundException('Archivio non trovato');
+   if(input.archiveId&&!(await tx.query('SELECT id FROM wa_archives WHERE id=$1 AND wa_archive_serves(id,$2::uuid)',[input.archiveId,i])).rows.length)throw new NotFoundException('Archivio non trovato');
    const d={id:randomUUID(),installation_id:i,app_id:installation.app_id,actor:p.subject,...{purpose:input.purpose,channel:input.channel,functions:input.functions,archive_id:input.archiveId||null,revision:1,expires_at:input.expiresAt,revoked_at:null,created_at:new Date()}};
    await this.requireCurrent(d,tx);const credential=secret();
    const inserted=await tx.query('INSERT INTO automation_delegations(id,installation_id,app_id,actor,purpose,channel,functions,archive_id,expires_at,idempotency_key,request_hash,credential_hash,credential_cipher) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *',[d.id,i,d.app_id,p.subject,d.purpose,d.channel,JSON.stringify(d.functions),d.archive_id,input.expiresAt,key,digest,hash(credential),seal(credential)]);
@@ -86,7 +86,7 @@ export class AutomationService {
    if(old){if(old.delegation_id!==id||old.actor!==d.actor||old.request_hash!==digest)throw new ConflictException('idempotency_conflict');return outboxView(old);}
    if(d.channel!=='whatsapp'||d.purpose!==input.purpose)throw new ForbiddenException('delegation_scope_mismatch');
    await this.requireCurrent(d,tx);
-   const s=(await tx.query("SELECT id FROM wa_sessions WHERE id=$1 AND installation_id=$2 AND archive_id=$3 AND state='connected' AND closed_at IS NULL AND NOT delete_requested",[input.sessionId,i,d.archive_id])).rows[0];
+   const s=(await tx.query("SELECT id FROM wa_sessions WHERE id=$1 AND wa_serves(id,$2::uuid) AND archive_id=$3 AND state='connected' AND closed_at IS NULL AND NOT delete_requested",[input.sessionId,i,d.archive_id])).rows[0];
    if(!s)throw new ConflictException('session_scope_mismatch');
    const outboxId=randomUUID();
    const inserted=await tx.query("INSERT INTO outbox(id,installation_id,session_id,idempotency_key,request_hash,payload,actor,authorization_cipher,delegation_id,delegation_revision,delegation_purpose) VALUES($1,$2,$3,$4,$5,$6,$7,'',$8,$9,$10) ON CONFLICT(installation_id,idempotency_key) DO NOTHING RETURNING *",[outboxId,i,input.sessionId,key,digest,JSON.stringify(input.payload),d.actor,id,d.revision,d.purpose]);
@@ -103,7 +103,7 @@ export class AutomationService {
    if(!o){
     // Ownership cleanup is permitted after expiry/revocation; it never authorizes a new effect.
     if(d.channel!=='whatsapp'||d.purpose!==input.purpose)throw new ConflictException('delegation_scope_mismatch');
-    const session=(await tx.query('SELECT id FROM wa_sessions WHERE id=$1 AND installation_id=$2 AND archive_id=$3',[input.sessionId,i,d.archive_id])).rows[0];
+    const session=(await tx.query('SELECT id FROM wa_sessions WHERE id=$1 AND wa_serves(id,$2::uuid) AND archive_id=$3',[input.sessionId,i,d.archive_id])).rows[0];
     if(!session)throw new ConflictException('session_scope_mismatch');
     const inserted=await tx.query("INSERT INTO outbox(id,installation_id,session_id,idempotency_key,request_hash,payload,actor,authorization_cipher,delegation_id,delegation_revision,delegation_purpose,state,error) VALUES($1,$2,$3,$4,$5,$6,$7,'',$8,$9,$10,'cancelled','command_withdrawn') ON CONFLICT(installation_id,idempotency_key) DO NOTHING RETURNING *",[randomUUID(),i,input.sessionId,key,digest,JSON.stringify(input.payload),d.actor,id,d.revision,d.purpose]);
     if(inserted.rows.length){
@@ -130,6 +130,6 @@ export class AutomationService {
   if(!d||d.installation_id!==o.installation_id||d.actor!==o.actor||d.channel!=='whatsapp'||d.purpose!==o.delegation_purpose||d.revision!==o.delegation_revision)return false;
   if(!(await this.current(d,tx)).allowed)return false;
   const s=(await tx.query('SELECT installation_id,archive_id,state,closed_at,delete_requested FROM wa_sessions WHERE id=$1',[o.session_id])).rows[0];
-  return !!s&&s.installation_id===d.installation_id&&s.archive_id===d.archive_id&&s.state==='connected'&&!s.closed_at&&!s.delete_requested;
+  return !!s&&(s.installation_id===d.installation_id||!!(await tx.query('SELECT 1 FROM wa_session_apps WHERE session_id=$1 AND installation_id=$2',[o.session_id,d.installation_id])).rows.length)&&s.archive_id===d.archive_id&&s.state==='connected'&&!s.closed_at&&!s.delete_requested;
  }
 }
