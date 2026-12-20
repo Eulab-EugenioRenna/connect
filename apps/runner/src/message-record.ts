@@ -34,7 +34,7 @@ export async function recordMessage(db:Database,bots:WhatsAppBotService,session:
     const payload={messageId:message.id,providerId:String(m.id),sessionId:session.id,messageSessionId:message.session_id,archiveId:session.archive_id,chatId,direction,fromMe:direction==='unknown'?null:direction==='out',senderId,recipientId,occurredAt:new Date(message.occurred_at).toISOString(),observedAt:new Date().toISOString(),timestampSource:message.body.timestampSource||'unknown',source:'whatsapp_provider',addressingVerified:direction!=='unknown'&&!!senderId&&!!recipientId,kind:m.type||'text',body};
     await tx.query('INSERT INTO events(id,installation_id,session_id,kind,payload) VALUES($1,$2,$3,$4,$5)',[eventId,session.installation_id,session.id,kind,JSON.stringify(payload)]);
     await tx.query('INSERT INTO wa_message_event_receipts(message_id,kind,event_id) VALUES($1,$2,$3)',[message.id,kind,eventId]);
-    await tx.query('INSERT INTO deliveries(id,event_id,endpoint_id) SELECT gen_random_uuid(),$1,id FROM webhook_endpoints WHERE installation_id=$2 AND enabled=true',[eventId,session.installation_id]);
+    await tx.query('INSERT INTO deliveries(id,event_id,endpoint_id) SELECT gen_random_uuid(),$1,id FROM webhook_endpoints WHERE wa_serves($2::uuid,installation_id) AND enabled=true',[eventId,session.id]);
     if(kind==='message.interactive_response')newSelection=true;
    }
   }

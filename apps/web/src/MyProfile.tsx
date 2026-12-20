@@ -1,4 +1,5 @@
 import React,{useEffect,useState} from 'react';
+import {MyWhatsApp} from './MyWhatsApp';
 import type {ConnectBrowser} from '../../../packages/sdk/src/browser';
 
 type PortalApp={installationId:string;appId:string;appName:string;description:string;customerName:string;url:string;state:'ready'|'first_access';icon:string|null};
@@ -52,6 +53,7 @@ export function MyProfile({sdk,embedded=false}:{sdk:ConnectBrowser;embedded?:boo
      <div className="app-card-foot"><span className="app-card-host">{host(app.url)}</span><span className="app-card-open">Apri ↗</span></div>
     </a>)}</div>
    </section>
+   <MyWhatsApp sdk={sdk}/>
    <div className="grid2 mt">
     <section className="card" aria-labelledby="my-profile">
      <h2 id="my-profile">Profilo</h2>

@@ -18,7 +18,7 @@ export class WhatsAppController {
  constructor(private readonly wa:WhatsAppService,private readonly db:Database,private readonly policy:Authorization) {}
  private async access(req:RequestContext,id:string,permission:string){parse(uuid,id);await this.policy.require(req.principal,id,permission);}
  @Get('sessions') async sessions(@Param('installationId') i:string,@Req() req:RequestContext) {
-   await this.access(req,i,'whatsapp.read');return this.db.query(`SELECT s.id,s.number,s.archive_id,s.state,s.runner_id,s.sync_status,s.sync_count,s.sync_limit,s.created_at,s.closed_at,s.delete_requested,COALESCE(r.heartbeat_at>now()-interval '20 seconds',false) AS runner_online FROM wa_sessions s LEFT JOIN runners r ON r.id=s.runner_id WHERE s.installation_id=$1 ORDER BY s.created_at DESC`,[i]);
+   await this.access(req,i,'whatsapp.read');return this.db.query(`SELECT s.id,s.number,s.archive_id,s.state,s.runner_id,s.sync_status,s.sync_count,s.sync_limit,s.created_at,s.closed_at,s.delete_requested,COALESCE(r.heartbeat_at>now()-interval '20 seconds',false) AS runner_online,(s.installation_id<>$1) AS shared,(s.owner_subject IS NOT NULL) AS personal FROM wa_sessions s LEFT JOIN runners r ON r.id=s.runner_id WHERE wa_serves(s.id,$1::uuid) ORDER BY s.created_at DESC`,[i]);
  }
  @Post('sessions') @ApiInput(connectSchema) async connect(@Param('installationId') i:string,@Req() req:RequestContext,@Body() body:unknown){
    await this.access(req,i,'whatsapp.manage');
@@ -33,7 +33,7 @@ export class WhatsAppController {
    await this.access(req,i,'whatsapp.manage');parse(uuid,id);const s=await this.wa.session(i,id);return {state:s.state,method:s.link_phone?'phone':'qr',qr:s.state==='pairing'&&!s.link_phone?s.qr:null,linkCode:s.state==='pairing'?s.link_code??null:null};
  }
  @Post('sessions/:id/disconnect') async disconnect(@Param('installationId') i:string,@Param('id') id:string,@Req() req:RequestContext){await this.access(req,i,'whatsapp.manage');parse(uuid,id);return this.wa.disconnect(i,id,req.principal);}
- @Get('archives') async archives(@Param('installationId') i:string,@Req() req:RequestContext) {await this.access(req,i,'whatsapp.read');return this.db.query('SELECT * FROM wa_archives WHERE installation_id=$1 ORDER BY created_at DESC',[i]);}
+ @Get('archives') async archives(@Param('installationId') i:string,@Req() req:RequestContext) {await this.access(req,i,'whatsapp.read');return this.db.query('SELECT a.*,(a.installation_id<>$1) AS shared FROM wa_archives a WHERE wa_archive_serves(a.id,$1::uuid) ORDER BY a.created_at DESC',[i]);}
  /**
   * Removing a connection never deletes history: a linked number is disconnected and its
   * archive stays for the licence (linking the same number again continues it). Only a
@@ -41,6 +41,7 @@ export class WhatsAppController {
   */
  @Delete('sessions/:id') async deleteSession(@Param('installationId') i:string,@Param('id') id:string,@Req() req:RequestContext){
    await this.access(req,i,'whatsapp.manage');parse(uuid,id);const session=await this.wa.session(i,id);
+   if(session.installation_id!==i){await this.wa.unshare(id,i,req.principal);return {removed:false,state:'removed_from_app',historyKept:true};}
    if(session.archive_id){
      if(!session.closed_at&&session.state!=='disconnecting')await this.wa.disconnect(i,id,req.principal);
      return {removed:false,state:session.closed_at?'disconnected':'disconnecting',historyKept:true};
@@ -50,21 +51,21 @@ export class WhatsAppController {
  @Get('archives/:id/messages') async messages(@Param('installationId') i:string,@Param('id') id:string,@Req() req:RequestContext,@Query('before') before?:string,@Query('chat') chat?:string) {
    await this.access(req,i,'whatsapp.read');parse(uuid,id);if(before)parse(uuid,before);if(chat)parse(z.string().max(100),chat);
    return this.db.query(`SELECT m.id,m.session_id,m.archive_id,m.provider_id,m.chat_id,m.direction,m.kind,m.body-'media' AS body,m.occurred_at FROM messages m JOIN wa_archives a ON a.id=m.archive_id
-     WHERE a.installation_id=$1 AND a.id=$2 AND ($3::uuid IS NULL OR (m.occurred_at,m.id)<(SELECT occurred_at,id FROM messages WHERE id=$3 AND archive_id=$2))
+     WHERE wa_archive_serves(a.id,$1::uuid) AND a.id=$2 AND ($3::uuid IS NULL OR (m.occurred_at,m.id)<(SELECT occurred_at,id FROM messages WHERE id=$3 AND archive_id=$2))
      AND ($4::text IS NULL OR m.chat_id=$4) ORDER BY m.occurred_at DESC,m.id DESC LIMIT 50`,[i,id,before||null,chat||null]);
  }
  @Get('archives/:id/conversations') async conversations(@Param('installationId') i:string,@Param('id') id:string,@Req() req:RequestContext){
-   await this.access(req,i,'whatsapp.read');parse(uuid,id);return this.db.query(`SELECT DISTINCT ON(m.chat_id) m.chat_id,count(*) OVER(PARTITION BY m.chat_id)::int AS messages,m.occurred_at AS last_message_at,m.body->>'text' AS preview,m.kind,m.direction,c.profile AS contact FROM messages m JOIN wa_archives a ON a.id=m.archive_id LEFT JOIN wa_contacts c ON c.archive_id=m.archive_id AND c.chat_id=m.chat_id WHERE a.installation_id=$1 AND a.id=$2 ORDER BY m.chat_id,m.occurred_at DESC,m.id DESC`,[i,id]).then(rows=>rows.sort((a,b)=>new Date(b.last_message_at).getTime()-new Date(a.last_message_at).getTime()));
+   await this.access(req,i,'whatsapp.read');parse(uuid,id);return this.db.query(`SELECT DISTINCT ON(m.chat_id) m.chat_id,count(*) OVER(PARTITION BY m.chat_id)::int AS messages,m.occurred_at AS last_message_at,m.body->>'text' AS preview,m.kind,m.direction,c.profile AS contact FROM messages m JOIN wa_archives a ON a.id=m.archive_id LEFT JOIN wa_contacts c ON c.archive_id=m.archive_id AND c.chat_id=m.chat_id WHERE wa_archive_serves(a.id,$1::uuid) AND a.id=$2 ORDER BY m.chat_id,m.occurred_at DESC,m.id DESC`,[i,id]).then(rows=>rows.sort((a,b)=>new Date(b.last_message_at).getTime()-new Date(a.last_message_at).getTime()));
  }
  @Get('archives/:id/messages/:messageId/media') async media(@Param('installationId') i:string,@Param('id') id:string,@Param('messageId') messageId:string,@Req() req:RequestContext){
    await this.access(req,i,'whatsapp.read');parse(uuid,id);parse(uuid,messageId);
-   const [m]=await this.db.query("SELECT m.id,m.kind,m.body->>'media' AS data FROM messages m JOIN wa_archives a ON a.id=m.archive_id WHERE a.installation_id=$1 AND a.id=$2 AND m.id=$3",[i,id,messageId]);
+   const [m]=await this.db.query("SELECT m.id,m.kind,m.body->>'media' AS data FROM messages m JOIN wa_archives a ON a.id=m.archive_id WHERE wa_archive_serves(a.id,$1::uuid) AND a.id=$2 AND m.id=$3",[i,id,messageId]);
    if(!m)throw new NotFoundException('Messaggio non trovato');
    if(m.data)return {data:m.data,state:'available'};
    if(!['image','document','audio','video','ptt','sticker'].includes(m.kind))throw new NotFoundException('Il messaggio non contiene allegati');
-   const [session]=await this.db.query("SELECT s.id,s.runner_id FROM wa_sessions s JOIN runners r ON r.id=s.runner_id WHERE s.installation_id=$1 AND s.archive_id=$2 AND s.state='connected' AND s.closed_at IS NULL AND NOT s.delete_requested AND r.heartbeat_at>now()-interval '20 seconds'",[i,id]);
+   const [session]=await this.db.query("SELECT s.id,s.runner_id,s.installation_id FROM wa_sessions s JOIN runners r ON r.id=s.runner_id WHERE wa_serves(s.id,$1::uuid) AND s.archive_id=$2 AND s.state='connected' AND s.closed_at IS NULL AND NOT s.delete_requested AND r.heartbeat_at>now()-interval '20 seconds'",[i,id]);
    if(!session)throw new NotFoundException('Ricollega questo numero per recuperare l’allegato');
-   await this.wa.queue(session.runner_id).add('recover-media',{id:messageId,archiveId:id,installationId:i,sessionId:session.id},{jobId:`media-${messageId}`,removeOnComplete:true,removeOnFail:true});
+   await this.wa.queue(session.runner_id).add('recover-media',{id:messageId,archiveId:id,installationId:session.installation_id,sessionId:session.id},{jobId:`media-${messageId}`,removeOnComplete:true,removeOnFail:true});
    return {data:null,state:'queued'};
  }
  @Post('sessions/:id/messages/test') @ApiInput(messageSchema) async testMessage(@Param('installationId') i:string,@Param('id') id:string,@Req() req:RequestContext,@Body() body:unknown){
@@ -100,5 +101,5 @@ export class WhatsAppController {
  @Put('webhooks/:id') @ApiInput(z.object({enabled:z.boolean()})) async updateWebhook(@Param('installationId') i:string,@Param('id') id:string,@Body() body:unknown,@Req() req:RequestContext){
    await this.access(req,i,'whatsapp.manage');parse(uuid,id);const b=parse(z.object({enabled:z.boolean()}).strict(),body);return this.db.transaction(async db=>{const result=await db.query('UPDATE webhook_endpoints SET enabled=$3 WHERE id=$1 AND installation_id=$2 RETURNING id',[id,i,b.enabled]);if(!result.rowCount)throw new NotFoundException();if(!b.enabled)await db.query("UPDATE deliveries SET state='cancelled' WHERE endpoint_id=$1 AND state IN ('queued','retrying')",[id]);await audit(db,req.principal.subject!,'webhook.update',id,b);return {id,...b};});
  }
- @Get('deliveries') async deliveries(@Param('installationId') i:string,@Req() req:RequestContext) {await this.access(req,i,'whatsapp.read');return this.db.query('SELECT d.* FROM deliveries d JOIN events e ON e.id=d.event_id WHERE e.installation_id=$1 ORDER BY e.created_at DESC LIMIT 200',[i]);}
+ @Get('deliveries') async deliveries(@Param('installationId') i:string,@Req() req:RequestContext) {await this.access(req,i,'whatsapp.read');return this.db.query('SELECT d.* FROM deliveries d JOIN events e ON e.id=d.event_id JOIN webhook_endpoints w ON w.id=d.endpoint_id WHERE w.installation_id=$1 ORDER BY e.created_at DESC LIMIT 200',[i]);}
 }

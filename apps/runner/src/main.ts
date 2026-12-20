@@ -27,7 +27,7 @@ let stopping=false,ticking=false;
 const runnerToken=randomUUID();
 if(await redis.set(`runner-owner:${runner}`,runnerToken,'EX',20,'NX')!=='OK')throw new Error('RUNNER_ID già attivo');
 async function event(session:any,kind:string,payload:unknown){
- await db.transaction(async tx=>{const id=randomUUID();await tx.query('INSERT INTO events VALUES($1,$2,$3,$4,$5,now())',[id,session.installation_id,session.id,kind,JSON.stringify(payload)]);await tx.query("INSERT INTO deliveries(id,event_id,endpoint_id) SELECT gen_random_uuid(),$1,id FROM webhook_endpoints WHERE installation_id=$2 AND enabled=true",[id,session.installation_id]);});
+ await db.transaction(async tx=>{const id=randomUUID();await tx.query('INSERT INTO events VALUES($1,$2,$3,$4,$5,now())',[id,session.installation_id,session.id,kind,JSON.stringify(payload)]);await tx.query("INSERT INTO deliveries(id,event_id,endpoint_id) SELECT gen_random_uuid(),$1,id FROM webhook_endpoints WHERE wa_serves($2::uuid,installation_id) AND enabled=true",[id,session.id]);});
 }
 async function record(session:any,m:any,emit:boolean){
  if(!m.id||!session.archive_id)return;
@@ -115,7 +115,7 @@ const worker=new Worker(`wa-${runner}`,async job=>{
  }
 },{connection:redisOptions(),concurrency:capacity+2});
 const hookWorker=new Worker('webhooks',async job=>{
- const [d]=await db.query('SELECT d.*,e.kind,e.payload,e.created_at,e.installation_id,e.session_id,w.url,w.secret_cipher,w.enabled FROM deliveries d JOIN events e ON e.id=d.event_id JOIN webhook_endpoints w ON w.id=d.endpoint_id WHERE d.id=$1',[job.data.id]);
+ const [d]=await db.query('SELECT d.*,e.kind,e.payload,e.created_at,e.session_id,w.installation_id,w.url,w.secret_cipher,w.enabled FROM deliveries d JOIN events e ON e.id=d.event_id JOIN webhook_endpoints w ON w.id=d.endpoint_id WHERE d.id=$1',[job.data.id]);
  if(!d||['delivered','cancelled'].includes(d.state)||d.attempts>=8||!d.enabled)return;
  let status=0,error:string|null=null;try{status=await deliver(d.url,d.secret_cipher,webhookEnvelope({...d,id:d.event_id}),d.event_id);if(status<200||status>=300)error=`HTTP_${status}`;}catch(e:any){error=e.message;}
  await db.query("UPDATE deliveries SET attempts=attempts+1,last_status=$2,last_error=$3,state=$4,next_attempt_at=now()+interval '30 seconds' WHERE id=$1",[d.id,status,error,error?(d.attempts+1>=8?'failed':'retrying'):'delivered']);
