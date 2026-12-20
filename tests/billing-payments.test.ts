@@ -21,7 +21,10 @@ function fakeStripe(){
   async archivePrice(id:string){prices.find(x=>x.id===id).active=false;},
   async createCheckout(c:any){const id='cs_'+(++n);sessions.set(id,{...c,id,status:'open'});return {id,url:'https://checkout.stripe.test/'+id,expiresAt:Math.floor(Date.now()/1000)+3600};},
   async retrieveCheckout(id:string){const s=sessions.get(id);return {id,status:s.status,paymentStatus:s.status==='complete'?'paid':'unpaid',subscription:s.subscription||null,customer:'cus_1',metadata:s.metadata};},
-  async retrieveSubscription(id:string){return structuredClone(subs.get(id));},
+  async retrieveSubscription(id:string){const s=structuredClone(subs.get(id));return {...s,items:s.prices.map((p:string)=>({id:'si_'+p,price:p}))};},
+  changes:[] as any[],
+  async changeSubscription(id:string,remove:string[],add:string[],key:string){const s=subs.get(id);(this as any).changes.push({remove,add,key});s.prices=s.prices.filter((p:string)=>!remove.includes('si_'+p)).concat(add);return {pending:false,actionUrl:null};},
+  async portal(customer:string,returnUrl:string){return 'https://billing.stripe.test/'+customer+'?return='+encodeURIComponent(returnUrl);},
   verifyEvent(raw:Buffer,signature:string){if(signature!=='ok')throw new Error('firma');const e=JSON.parse(raw.toString());return {id:e.id,type:e.type,object:e.data.object};},
   /** Il cliente paga: Stripe crea l'abbonamento con i prezzi del pagamento. */
   pay(sessionId:string,status='active'){const s=sessions.get(sessionId);const sub='sub_'+sessionId;s.status='complete';s.subscription=sub;
@@ -112,10 +115,30 @@ test('Pagamento: registrazione, pagamento, attivazione automatica con la stessa 
   const tenant=row.local_tenant_id;
   assert.equal((await call('/v1/billing/subscription?localTenantId='+tenant,'GET')).body.plan,'pro');
   assert.equal((await call('/v1/billing/subscription?localTenantId=altro','GET')).status,404);
+  // cambio dal prodotto: Pro + Design Pro mensile -> Pro mensile senza addon; stessa chiave = stessa risposta
+  const change={localTenantId:tenant,plan:'pro',cycle:'month',addons:[]};
+  const ch=await call('/v1/billing/change','POST',change,{'Idempotency-Key':'chg-1'});
+  assert.equal(ch.status,200,JSON.stringify(ch.body));assert.deepEqual(ch.body.addons,[]);assert.equal(ch.body.version,2);
+  assert.deepEqual(stripe.changes[0],{remove:['si_price_menu-ai.design-pro.month'],add:[],key:'change:'+src.id+':chg-1'});
+  assert.deepEqual(await bought(),['menu.edit','promo.own']);
+  assert.equal((await call('/v1/billing/change','POST',change,{'Idempotency-Key':'chg-1'})).body.version,2);assert.equal(stripe.changes.length,1);
+  assert.equal((await call('/v1/billing/change','POST',{...change,plan:'base'},{'Idempotency-Key':'chg-1'})).body.code,'idempotency_conflict');
+  assert.equal((await call('/v1/billing/change','POST',{...change,plan:'gold'},{'Idempotency-Key':'chg-2'})).body.code,'unknown_plan');
+  // stessa situazione: nessuna chiamata a Stripe
+  await call('/v1/billing/change','POST',change,{'Idempotency-Key':'chg-3'});assert.equal(stripe.changes.length,1);
+  // passaggio all'annuale: tutte le voci cambiano insieme
+  await call('/v1/billing/change','POST',{...change,cycle:'year',addons:['design-pro']},{'Idempotency-Key':'chg-4'});
+  assert.deepEqual(stripe.changes[1].remove,['si_price_menu-ai.pro.month']);assert.deepEqual(stripe.changes[1].add,['price_menu-ai.pro.year','price_menu-ai.design-pro.year']);
+  await call('/v1/billing/change','POST',{...change,cycle:'month',addons:['design-pro']},{'Idempotency-Key':'chg-5'});
+  // portale Stripe del cliente
+  const portal=await call('/v1/billing/portal','POST',{localTenantId:tenant,returnUrl:origin+'/app/impostazioni'});
+  assert.equal(portal.status,200,JSON.stringify(portal.body));assert.match(portal.body.url,/^https:\/\/billing\.stripe\.test\/cus_1/);
+  assert.equal((await call('/v1/billing/portal','POST',{localTenantId:tenant,returnUrl:'https://evil.example/'})).status,400);
+  const v0=(await call('/v1/billing/subscription?localTenantId='+tenant,'GET')).body.version;
   // rinnovo non pagato: past_due, accesso ancora aperto
   stripe.subs.get(sub).status='past_due';
   await stripeEvent('evt_3','invoice.payment_failed',{subscription:sub});
-  ev=await events(h);assert.equal(ev.at(-1).payload.reason,'payment_failed');assert.equal(ev.at(-1).payload.subscription.access,true);assert.equal(ev.at(-1).payload.subscription.version,2);
+  ev=await events(h);assert.equal(ev.at(-1).payload.reason,'payment_failed');assert.equal(ev.at(-1).payload.subscription.access,true);assert.equal(ev.at(-1).payload.subscription.version,v0+1);
   // passaggio a Base senza Design Pro: le funzioni tolte escono anche dai ruoli
   const role=(await h.store.query("SELECT id FROM roles WHERE customer_id=$1 AND app_id='menu-ai'",[row.customer_id]))[0].id;
   assert.ok((await h.store.query("SELECT 1 FROM role_permissions WHERE role_id=$1 AND permission_key='promo.own'",[role])).length);

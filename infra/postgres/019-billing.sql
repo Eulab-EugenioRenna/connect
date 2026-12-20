@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS billing_items (
  name text NOT NULL,
  functions jsonb NOT NULL DEFAULT '[]'::jsonb,
  archived boolean NOT NULL DEFAULT false,
+ position integer NOT NULL DEFAULT 0,
  stripe_product_id text,
  PRIMARY KEY(app_id,code)
 );

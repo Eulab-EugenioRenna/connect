@@ -48,10 +48,10 @@ export class BillingCatalogService {
   if(cat.published_hash===cat.hash&&cat.published_mode===mode)return {published:false,reason:'up_to_date',mode};
   const b=cat.document as BillingDeclaration,meta={app_id:appId,eulab:'connect'};
   try{
-   for(const item of billingItems(b)){
+   for(const [position,item] of billingItems(b).entries()){
     const product=await this.stripe.upsertProduct({id:productId(appId,item.key),name:`${cat.app_name} ${item.name}`,active:!item.archived,metadata:{...meta,code:item.key,kind:item.kind}});
-    await this.db.query(`INSERT INTO billing_items(app_id,code,kind,name,functions,archived,stripe_product_id) VALUES($1,$2,$3,$4,$5,$6,$7)
-     ON CONFLICT(app_id,code) DO UPDATE SET kind=$3,name=$4,functions=$5,archived=$6,stripe_product_id=$7`,[appId,item.key,item.kind,item.name,JSON.stringify(item.functions),!!item.archived,product]);
+    await this.db.query(`INSERT INTO billing_items(app_id,code,kind,name,functions,archived,stripe_product_id,position) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+     ON CONFLICT(app_id,code) DO UPDATE SET kind=$3,name=$4,functions=$5,archived=$6,stripe_product_id=$7,position=$8`,[appId,item.key,item.kind,item.name,JSON.stringify(item.functions),!!item.archived,product,position]);
     for(const cycle of billingCycles){
      const amount=item.prices[cycle],key=lookupKey(appId,item.key,cycle),current=await this.stripe.priceByLookupKey(key);
      if(amount===undefined){
@@ -85,7 +85,7 @@ export class BillingCatalogService {
  async status(appId:string){
   const [app]=await this.db.query('SELECT id,name,billing_enabled FROM applications WHERE id=$1',[appId]);if(!app)throw new NotFoundException();
   const [cat]=await this.db.query('SELECT source_version,document,hash,declared_at,published_hash,published_mode,published_at,publish_error FROM billing_catalogs WHERE app_id=$1',[appId]);
-  const items=await this.db.query('SELECT code,kind,name,functions,archived,stripe_product_id FROM billing_items WHERE app_id=$1 ORDER BY kind DESC,code',[appId]);
+  const items=await this.db.query('SELECT code,kind,name,functions,archived,stripe_product_id FROM billing_items WHERE app_id=$1 ORDER BY kind DESC,position,code',[appId]);
   const prices=await this.db.query('SELECT code,cycle,currency,amount,tax_behavior,lookup_key,stripe_price_id,created_at FROM billing_prices WHERE app_id=$1 AND active ORDER BY code,cycle',[appId]);
   const mode=this.stripe.mode;
   return {appId,enabled:app.billing_enabled,mode,declared:cat?{sourceVersion:cat.source_version,document:cat.document,declaredAt:cat.declared_at}:null,
@@ -103,7 +103,7 @@ export class BillingCatalogService {
 
  /** Catalogo pubblicato, per la pagina prezzi del prodotto. Solo codici e importi, mai id Stripe. */
  async catalog(appId:string){
-  const items=await this.db.query('SELECT code,kind,name,functions FROM billing_items WHERE app_id=$1 AND NOT archived ORDER BY kind DESC,code',[appId]);
+  const items=await this.db.query('SELECT code,kind,name,functions FROM billing_items WHERE app_id=$1 AND NOT archived ORDER BY kind DESC,position,code',[appId]);
   const prices=await this.db.query('SELECT code,cycle,currency,amount,tax_behavior FROM billing_prices WHERE app_id=$1 AND active',[appId]);
   const of=(code:string)=>Object.fromEntries(prices.filter(p=>p.code===code).map(p=>[p.cycle,p.amount]));
   const pick=(kind:string)=>items.filter(i=>i.kind===kind).map(i=>({key:i.code,name:i.name,functions:i.functions,prices:of(i.code)}));

@@ -19,6 +19,8 @@ export const checkoutSchema=z.union([
  z.object({activationRequestId:z.string().uuid(),...base,successUrl:url,cancelUrl:url}).strict(),
  z.object({localTenantId:z.string().min(1).max(200),...base,successUrl:url,cancelUrl:url}).strict()
 ]);
+export const changeSchema=z.object({localTenantId:z.string().min(1).max(200),...base}).strict();
+export const portalSchema=z.object({localTenantId:z.string().min(1).max(200),returnUrl:url}).strict();
 export const confirmSchema=z.object({checkoutId:z.string().regex(/^co_[a-f0-9]{24}$/)}).strict();
 export const webhookEndpointSchema=z.object({url:url}).strict();
 
@@ -120,6 +122,50 @@ export class BillingService {
   if(s.status!=='complete'||!s.subscription)return {paid:false,subscription:null};
   const sub=await this.sync(s.subscription,'checkout_completed');
   return {paid:true,subscription:sub&&sub.customer_id?this.view(sub):null};
+ }
+
+ /** Abbonamento vivo (accesso aperto) dell'azienda per l'app della sorgente. */
+ private async live(source:Source,localTenantId:string){
+  const customerId=await this.tenant(source,localTenantId);
+  const [s]=await this.db.query<Sub>('SELECT * FROM billing_subscriptions WHERE customer_id=$1 AND app_id=$2 AND access ORDER BY updated_at DESC LIMIT 1',[customerId,source.appId]);
+  if(!s)throw fail(404,'no_subscription','Nessun abbonamento attivo');
+  return s;
+ }
+
+ /** Cambio piano, ciclo o addon (§ 4.3): il prodotto manda la situazione voluta, completa. */
+ async change(req:any,body:unknown,key:string|undefined){
+  const source=await this.source(req);
+  if(!key||key.length>200)throw new BadRequestException('Idempotency-Key richiesta');
+  const p=changeSchema.safeParse(body);if(!p.success)throw new BadRequestException(p.error.issues.map(i=>`${i.path.join('.')} ${i.message}`).join('; '));
+  const b=p.data,digest=hash(JSON.stringify(b));
+  const [seen]=await this.db.query('SELECT request_hash,response FROM billing_requests WHERE source_id=$1 AND idempotency_key=$2',[source.id,key]);
+  if(seen&&seen.request_hash!==digest)throw fail(409,'idempotency_conflict','Stessa Idempotency-Key con un corpo diverso');
+  if(seen?.response)return seen.response;
+  if(!seen)await this.db.query("INSERT INTO billing_requests(source_id,idempotency_key,kind,request_hash) VALUES($1,$2,'change',$3)",[source.id,key,digest]);
+  const sub=await this.live(source,b.localTenantId);
+  const wanted=await this.prices(source.appId,b.plan,b.cycle,b.addons);
+  const remote=await this.stripe.retrieveSubscription(sub.stripe_subscription_id);
+  const keep=new Set(wanted.filter(w=>remote.prices.includes(w)));
+  const remove=remote.items.filter(i=>!keep.has(i.price)).map(i=>i.id),add=wanted.filter(w=>!keep.has(w));
+  let actionUrl:string|null=null;
+  if(remove.length||add.length){
+   // Mensile e annuale non convivono nello stesso abbonamento Stripe: si cambiano tutte le voci insieme.
+   const r=await this.stripe.changeSubscription(sub.stripe_subscription_id,remove,add,'change:'+source.id+':'+key);actionUrl=r.actionUrl;
+  }
+  const after=await this.sync(sub.stripe_subscription_id,'plan_changed');
+  const response={...this.view(after||sub),...(actionUrl?{actionUrl}:{})};
+  await this.db.query('UPDATE billing_requests SET response=$3 WHERE source_id=$1 AND idempotency_key=$2',[source.id,key,JSON.stringify(response)]);
+  return response;
+ }
+
+ /** Portale Stripe del cliente: carta, fatture, disdetta (§ 4.4). */
+ async portal(req:any,body:unknown){
+  const source=await this.source(req);
+  const b=portalSchema.parse(body);this.allowed(source,b.returnUrl);
+  const customerId=await this.tenant(source,b.localTenantId);
+  const [s]=await this.db.query<Sub>('SELECT stripe_customer_id FROM billing_subscriptions WHERE customer_id=$1 AND app_id=$2 AND stripe_customer_id IS NOT NULL ORDER BY updated_at DESC LIMIT 1',[customerId,source.appId]);
+  if(!s)throw fail(404,'no_subscription','Nessun abbonamento');
+  return {url:await this.stripe.portal(s.stripe_customer_id!,b.returnUrl)};
  }
 
  async subscription(req:any,localTenantId:string){

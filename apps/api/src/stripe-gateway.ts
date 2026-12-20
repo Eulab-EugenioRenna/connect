@@ -10,7 +10,7 @@ export type StripeMode='test'|'live';
 export interface StripeProductInput {id:string;name:string;active:boolean;metadata:Record<string,string>}
 export interface StripeCheckoutInput {prices:string[];customerEmail?:string;stripeCustomer?:string;reference:string;metadata:Record<string,string>;successUrl:string;cancelUrl:string;idempotencyKey:string}
 /** Abbonamento Stripe ridotto ai campi che servono a Connect (§ 6). */
-export interface StripeSubscriptionView {id:string;customer:string;status:string;cancelAtPeriodEnd:boolean;currentPeriodEnd:number|null;prices:string[];metadata:Record<string,string>;lastPayment:{amount:number;currency:string;status:string;paidAt:number|null}|null}
+export interface StripeSubscriptionView {id:string;customer:string;status:string;cancelAtPeriodEnd:boolean;currentPeriodEnd:number|null;prices:string[];items:{id:string;price:string}[];metadata:Record<string,string>;lastPayment:{amount:number;currency:string;status:string;paidAt:number|null}|null}
 export interface StripeEventView {id:string;type:string;object:any}
 export interface StripePriceInput {product:string;currency:string;unitAmount:number;interval:'month'|'year';taxBehavior:'inclusive'|'exclusive';lookupKey:string;metadata:Record<string,string>}
 
@@ -57,7 +57,7 @@ export class StripeGateway {
   // Dal 2025 la fine del periodo sta sulle voci dell'abbonamento.
   const end=items.map(i=>(i as any).current_period_end as number|undefined).filter(Boolean) as number[];
   return {id:s.id,customer:typeof s.customer==='string'?s.customer:s.customer.id,status:s.status,cancelAtPeriodEnd:s.cancel_at_period_end,
-   currentPeriodEnd:end.length?Math.min(...end):((s as any).current_period_end??null),prices:items.map(i=>i.price.id),metadata:(s.metadata||{}) as Record<string,string>,
+   currentPeriodEnd:end.length?Math.min(...end):((s as any).current_period_end??null),prices:items.map(i=>i.price.id),items:items.map(i=>({id:i.id,price:i.price.id})),metadata:(s.metadata||{}) as Record<string,string>,
    lastPayment:inv?{amount:inv.amount_paid,currency:inv.currency,status:inv.status||'',paidAt:inv.status_transitions?.paid_at??null}:null};
  }
  /** Verifica la firma Stripe del webhook (STRIPE_WEBHOOK_SECRET) e restituisce l'evento. */
@@ -66,5 +66,19 @@ export class StripeGateway {
   if(!secret)throw new ServiceUnavailableException({code:'billing_unavailable',message:'Webhook Stripe non configurato'});
   const e=this.stripe().webhooks.constructEvent(raw,signature,secret);
   return {id:e.id,type:e.type,object:e.data.object};
+ }
+
+ /**
+  * Porta l'abbonamento alle voci volute: toglie le voci vecchie, aggiunge le nuove; conguagli calcolati e fatturati subito da Stripe.
+  * Se il pagamento del conguaglio chiede una conferma al cliente, il cambio resta in sospeso e torna l'indirizzo della fattura.
+  */
+ async changeSubscription(id:string,remove:string[],add:string[],idempotencyKey:string){
+  const s=await this.stripe().subscriptions.update(id,{items:[...remove.map(i=>({id:i,deleted:true})),...add.map(price=>({price,quantity:1}))],
+   proration_behavior:'always_invoice',payment_behavior:'pending_if_incomplete',expand:['latest_invoice']},{idempotencyKey});
+  const inv=s.latest_invoice&&typeof s.latest_invoice!=='string'?s.latest_invoice:null;
+  return {pending:!!s.pending_update,actionUrl:s.pending_update&&inv?.hosted_invoice_url?inv.hosted_invoice_url:null};
+ }
+ async portal(customer:string,returnUrl:string){
+  return (await this.stripe().billingPortal.sessions.create({customer,return_url:returnUrl})).url;
  }
 }

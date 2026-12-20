@@ -66,3 +66,14 @@ CREATE TABLE IF NOT EXISTS billing_stripe_events (
  processed_at timestamptz,
  error text
 );
+
+-- Risposte già date alle scritture del prodotto (Idempotency-Key) diverse dal pagamento: cambio piano.
+CREATE TABLE IF NOT EXISTS billing_requests (
+ source_id text NOT NULL,
+ idempotency_key text NOT NULL,
+ kind text NOT NULL,
+ request_hash text NOT NULL,
+ response jsonb,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(source_id,idempotency_key)
+);
