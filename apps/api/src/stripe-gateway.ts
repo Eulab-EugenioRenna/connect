@@ -8,6 +8,10 @@ import Stripe from 'stripe';
  */
 export type StripeMode='test'|'live';
 export interface StripeProductInput {id:string;name:string;active:boolean;metadata:Record<string,string>}
+export interface StripeCheckoutInput {prices:string[];customerEmail?:string;stripeCustomer?:string;reference:string;metadata:Record<string,string>;successUrl:string;cancelUrl:string;idempotencyKey:string}
+/** Abbonamento Stripe ridotto ai campi che servono a Connect (§ 6). */
+export interface StripeSubscriptionView {id:string;customer:string;status:string;cancelAtPeriodEnd:boolean;currentPeriodEnd:number|null;prices:string[];metadata:Record<string,string>;lastPayment:{amount:number;currency:string;status:string;paidAt:number|null}|null}
+export interface StripeEventView {id:string;type:string;object:any}
 export interface StripePriceInput {product:string;currency:string;unitAmount:number;interval:'month'|'year';taxBehavior:'inclusive'|'exclusive';lookupKey:string;metadata:Record<string,string>}
 
 @Injectable()
@@ -35,4 +39,32 @@ export class StripeGateway {
   return (await this.stripe().prices.create({product:p.product,currency:p.currency,unit_amount:p.unitAmount,recurring:{interval:p.interval},tax_behavior:p.taxBehavior,lookup_key:p.lookupKey,transfer_lookup_key:true,metadata:p.metadata},{idempotencyKey})).id;
  }
  async archivePrice(id:string){await this.stripe().prices.update(id,{active:false});}
+
+ async createCheckout(c:StripeCheckoutInput){
+  const session=await this.stripe().checkout.sessions.create({mode:'subscription',line_items:c.prices.map(price=>({price,quantity:1})),
+   ...(c.stripeCustomer?{customer:c.stripeCustomer}:c.customerEmail?{customer_email:c.customerEmail}:{}),
+   client_reference_id:c.reference,metadata:c.metadata,subscription_data:{metadata:c.metadata},
+   success_url:c.successUrl,cancel_url:c.cancelUrl,allow_promotion_codes:true,billing_address_collection:'required',tax_id_collection:{enabled:true}},{idempotencyKey:c.idempotencyKey});
+  return {id:session.id,url:session.url!,expiresAt:session.expires_at};
+ }
+ async retrieveCheckout(id:string){
+  const s=await this.stripe().checkout.sessions.retrieve(id);
+  return {id:s.id,status:s.status,paymentStatus:s.payment_status,subscription:typeof s.subscription==='string'?s.subscription:s.subscription?.id??null,customer:typeof s.customer==='string'?s.customer:s.customer?.id??null,metadata:(s.metadata||{}) as Record<string,string>};
+ }
+ async retrieveSubscription(id:string):Promise<StripeSubscriptionView>{
+  const s=await this.stripe().subscriptions.retrieve(id,{expand:['latest_invoice']});
+  const items=s.items.data,inv=s.latest_invoice&&typeof s.latest_invoice!=='string'?s.latest_invoice:null;
+  // Dal 2025 la fine del periodo sta sulle voci dell'abbonamento.
+  const end=items.map(i=>(i as any).current_period_end as number|undefined).filter(Boolean) as number[];
+  return {id:s.id,customer:typeof s.customer==='string'?s.customer:s.customer.id,status:s.status,cancelAtPeriodEnd:s.cancel_at_period_end,
+   currentPeriodEnd:end.length?Math.min(...end):((s as any).current_period_end??null),prices:items.map(i=>i.price.id),metadata:(s.metadata||{}) as Record<string,string>,
+   lastPayment:inv?{amount:inv.amount_paid,currency:inv.currency,status:inv.status||'',paidAt:inv.status_transitions?.paid_at??null}:null};
+ }
+ /** Verifica la firma Stripe del webhook (STRIPE_WEBHOOK_SECRET) e restituisce l'evento. */
+ verifyEvent(raw:Buffer,signature:string):StripeEventView{
+  const secret=process.env.STRIPE_WEBHOOK_SECRET;
+  if(!secret)throw new ServiceUnavailableException({code:'billing_unavailable',message:'Webhook Stripe non configurato'});
+  const e=this.stripe().webhooks.constructEvent(raw,signature,secret);
+  return {id:e.id,type:e.type,object:e.data.object};
+ }
 }

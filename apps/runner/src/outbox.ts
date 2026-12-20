@@ -87,7 +87,7 @@ async function markSent(db:Database,o:any,providerId:string,from:string){
   const eventId=randomUUID(),occurredAt=new Date().toISOString();
   const payload={outboxId:o.id,providerId,sessionId:o.session_id,archiveId:session.archive_id,direction:'out',fromMe:true,senderId:session.number?session.number+'@c.us':null,recipientId:o.payload.to,occurredAt,source:'connect_outbox',delegationId:o.delegation_id||null};
   await tx.query("INSERT INTO events(id,installation_id,session_id,kind,payload) VALUES($1,$2,$3,'message.sent',$4)",[eventId,o.installation_id,o.session_id,JSON.stringify(payload)]);
-  await tx.query('INSERT INTO deliveries(id,event_id,endpoint_id) SELECT gen_random_uuid(),$1,id FROM webhook_endpoints WHERE installation_id=$2 AND enabled=true',[eventId,o.installation_id]);
+  await tx.query('INSERT INTO deliveries(id,event_id,endpoint_id) SELECT gen_random_uuid(),$1,id FROM webhook_endpoints WHERE installation_id=$2 AND enabled=true AND billing_source_id IS NULL',[eventId,o.installation_id]);
  });
 }
 /**

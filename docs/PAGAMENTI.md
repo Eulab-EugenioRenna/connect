@@ -88,7 +88,7 @@ Chiamate **solo dal backend** del prodotto, mai dal browser.
 - `Authorization: Bearer <segreto della sorgente>` e `X-Connect-Source: <sourceId>` (le stesse credenziali di `app-onboarding`, vedi [ATTIVAZIONE-MIGRAZIONE.md](ATTIVAZIONE-MIGRAZIONE.md))
 - JSON, `Cache-Control: no-store`
 - Le scritture vogliono `Idempotency-Key`: stessa chiave e stesso corpo = stessa risposta; stessa chiave e corpo diverso = `409 idempotency_conflict`
-- Errori: `{ "code": "...", "message": "..." }` con stato HTTP coerente. Codici: `unknown_plan`, `unknown_addon`, `already_subscribed`, `no_subscription`, `tenant_suspended`, `idempotency_conflict`, `billing_unavailable`
+- Errori: `{ "code": "...", "message": "..." }` con stato HTTP coerente. Codici: `unknown_plan`, `unknown_addon`, `already_subscribed`, `no_subscription`, `billing_disabled`, `activation_closed`, `tenant_suspended`, `idempotency_conflict`, `billing_unavailable`
 
 ### 4.1 `POST /v1/billing/checkout`
 
@@ -192,7 +192,7 @@ Un solo tipo di evento: **`billing.subscription.updated`**, mandato a ogni cambi
 
 Consegna con il meccanismo dei webhook di Connect già in uso:
 
-- `POST` all'indirizzo registrato per la sorgente (HTTPS, porta 443)
+- `POST` all'indirizzo registrato dalla sorgente con `PUT /v1/billing/webhook` (§ 9), HTTPS, porta 443
 - intestazioni `x-eulab-event-id`, `x-eulab-timestamp` (secondi), `x-eulab-signature` = HMAC-SHA256 in esadecimale di `<timestamp>.<corpo grezzo>` con il segreto del webhook
 - verifica con `verifyWebhook(secret, rawBody, timestamp, signature)` di `@eulab/connect`; scarto oltre 5 minuti
 - risposta `2xx` entro 10 secondi = consegnato; altrimenti Connect riprova con attese crescenti
@@ -204,7 +204,7 @@ Corpo:
   "id": "evt-uuid",
   "kind": "billing.subscription.updated",
   "createdAt": "2026-12-20T10:00:02Z",
-  "installationId": null,
+  "installationId": "uuid dell'installazione del cliente",
   "sessionId": null,
   "payload": {
     "reason": "checkout_completed",
@@ -242,7 +242,15 @@ CONNECT_WEBHOOK_SECRET=…       # per verificare gli eventi di Connect
 
 Per l'accesso (§ 10) servono in più le impostazioni della facciata applicativa (`ConnectApplication`): store PostgreSQL del prodotto, chiave di cifratura, adattatori `verifyLegacy`, `provision`, `restrict`. Elenco completo in `packages/sdk/INTEGRATION.md`.
 
-Il prodotto comunica a Connect: l'indirizzo del proprio ricevitore di eventi e le origini ammesse per `successUrl`, `cancelUrl`, `returnUrl`.
+Le origini ammesse per `successUrl`, `cancelUrl`, `returnUrl` e per il ricevitore di eventi sono quelle della sorgente, registrate in Connect.
+
+L'indirizzo del ricevitore di eventi lo registra il prodotto stesso, dal backend, con le credenziali della sorgente:
+
+```
+PUT /v1/billing/webhook   { "url": "https://menu.example/api/connect/events" }   →   { "url": "…", "secret": "…" }
+```
+
+Il `secret` è `CONNECT_WEBHOOK_SECRET`: si vede **solo in questa risposta**. Richiamare l'endpoint genera un segreto nuovo (rotazione) e vale da subito per tutti i clienti della sorgente.
 
 ## 10. Accesso: una password sola, in Connect
 
