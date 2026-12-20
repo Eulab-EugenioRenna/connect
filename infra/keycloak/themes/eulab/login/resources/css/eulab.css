@@ -1,5 +1,9 @@
 /* Keep Keycloak's native forms, validation, password toggle and authentication flows. */
 /* Stile EULAB (dicembre 2026): come la landing e l'admin di Connect. Nero, bianco e lime. */
+/* Caratteri della landing, serviti dal tema (niente richieste esterne). Licenza OFL. */
+@font-face { font-family: Geist; src: url("../fonts/geist-latin-wght-normal.woff2") format("woff2-variations"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("../fonts/geist-mono-latin-wght-normal.woff2") format("woff2-variations"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Instrument Serif"; src: url("../fonts/instrument-serif-latin-400-italic.woff2") format("woff2"); font-style: italic; font-weight: 400; font-display: swap; }
 :root {
     color-scheme: dark;
     --eulab-ink: #fff;
@@ -138,3 +142,11 @@ h1#kc-page-title { margin: 0; text-align: left; color: var(--eulab-ink); font-si
 @media (prefers-reduced-motion: reduce) {
     .login-pf-page .pf-c-button.pf-m-primary, .login-pf-page .pf-c-form-control { transition: none; }
 }
+
+/* «Ricordami» allineato ai campi; caratteri della landing caricati sopra. */
+.login-pf-page .checkbox label { display: inline-flex; align-items: center; gap: 9px; padding-left: 0; }
+.login-pf-page .checkbox input[type="checkbox"] { position: static; margin: 0; width: 15px; height: 15px; }
+/* Password con errore: campo e pulsante «mostra» come un pezzo solo, bordo rosso anche sul pulsante. */
+.login-pf-page .pf-c-input-group .pf-c-form-control[aria-invalid="true"] { border-right: 0; }
+.login-pf-page .pf-c-input-group:has(.pf-c-form-control[aria-invalid="true"]) .pf-c-button.pf-m-control { border-color: var(--eulab-red); }
+.login-pf-page .pf-c-input-group:has(.pf-c-form-control:focus) .pf-c-button.pf-m-control { border-color: var(--eulab-lime); }
