@@ -22,7 +22,7 @@ try{
  page.on('pageerror',error=>errors.push(error.message));
  page.on('response',async response=>{if(response.url().includes('/protocol/openid-connect/token')&&response.status()===200)token=(await response.json()).access_token;});
  page.on('websocket',socket=>socket.on('framereceived',frame=>{try{const data=JSON.parse(String(frame.payload));frames.push(data.type);}catch{}}));
- await page.goto('http://localhost:8088/');await page.getByRole('button',{name:'Accedi con EULab SSO'}).click();
+ await page.goto('http://localhost:8088/');await page.getByRole('button',{name:/Accedi con EULab SSO/i}).click();
  assert(process.env.EULAB_ADMIN_USERNAME&&process.env.EULAB_ADMIN_PASSWORD,'Credenziali admin locali assenti');
  await page.locator('#username').fill(process.env.EULAB_ADMIN_USERNAME);await page.locator('#password').fill(process.env.EULAB_ADMIN_PASSWORD);await page.locator('#kc-login').click();await page.getByRole('heading',{name:'Panoramica',exact:true}).waitFor({timeout:30000});assert(token);
  const overview=await fetch('http://api:3000/v1/overview',{headers:{authorization:'Bearer '+token}}).then(r=>{assert.equal(r.status,200);return r.json();});assert(overview.installations.length,'Nessuna installazione per il collaudo in sola simulazione');

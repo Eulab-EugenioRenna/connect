@@ -3,11 +3,11 @@ import type {WhatsAppPayload} from '../../../packages/sdk/src/whatsapp';
 type Kind=WhatsAppPayload['kind'];
 const formats:Record<string,string>={image:'image/png,image/jpeg,image/webp',document:'application/pdf',audio:'audio/mpeg,audio/ogg,audio/mp4',video:'video/mp4'};
 export function WhatsAppComposer({to,setTo,connected,busy,act,onSend,onTest}:{to:string;setTo:(v:string)=>void;connected:boolean;busy:boolean;act:(fn:()=>Promise<unknown>)=>Promise<void>;onSend:(p:WhatsAppPayload)=>Promise<void>;onTest:(p:WhatsAppPayload)=>Promise<void>}){
- const [kind,setKind]=useState<Kind>('text'),[text,setText]=useState('Messaggio di prova EULab Connect.'),[options,setOptions]=useState('Informazioni\nAppuntamento\nAssistenza'),[file,setFile]=useState<File|null>(null),[interactiveType,setInteractiveType]=useState<'buttons'|'list'>('buttons'),[choices,setChoices]=useState('info|Informazioni\nappointment|Appuntamento\nsupport|Assistenza\nprices|Prezzi');
+ const [kind,setKind]=useState<Kind>('text'),[text,setText]=useState('Messaggio di prova EULAB Connect.'),[options,setOptions]=useState('Informazioni\nAppuntamento\nAssistenza'),[file,setFile]=useState<File|null>(null),[interactiveType,setInteractiveType]=useState<'buttons'|'list'>('buttons'),[choices,setChoices]=useState('info|Informazioni\nappointment|Appuntamento\nsupport|Assistenza\nprices|Prezzi');
  const [loading,setLoading]=useState(false),[fixtureError,setFixtureError]=useState('');
  useEffect(()=>{
   const controller=new AbortController();setFile(null);setFixtureError('');
-  setText(kind==='text'?'Messaggio di prova EULab Connect.':kind==='poll'?'Quale servizio desideri provare?':'Allegato di prova EULab Connect.');
+  setText(kind==='text'?'Messaggio di prova EULAB Connect.':kind==='poll'?'Quale servizio desideri provare?':'Allegato di prova EULAB Connect.');
   const fixture={image:['image.png','image/png'],document:['document.pdf','application/pdf'],audio:['audio.mp3','audio/mpeg'],video:['video.mp4','video/mp4']}[kind as 'image'|'document'|'audio'|'video'];
   if(!fixture){setLoading(false);return()=>controller.abort();}
   setLoading(true);

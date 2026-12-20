@@ -37,7 +37,7 @@ function psql(sql){
 }
 async function login(page,username,userPassword){
  await page.goto(base+'/');
- await page.getByRole('button',{name:'Accedi con EULab SSO'}).click();
+ await page.getByRole('button',{name:/Accedi con EULab SSO/i}).click();
  await page.locator('#username').fill(username);
  await page.locator('#password').fill(userPassword);
  await page.locator('#kc-login').click();

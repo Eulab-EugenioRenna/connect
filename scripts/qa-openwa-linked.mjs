@@ -16,7 +16,7 @@ try{
  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
  const page=await browser.newPage({viewport:{width:1440,height:1000},locale:'it-IT'});let token;
  page.on('response',async r=>{if(r.url().includes('/protocol/openid-connect/token')&&r.status()===200)token=(await r.json()).access_token;});
- await page.goto('http://localhost:8088/');await page.getByRole('button',{name:'Accedi con EULab SSO'}).click();
+ await page.goto('http://localhost:8088/');await page.getByRole('button',{name:/Accedi con EULab SSO/i}).click();
  await page.locator('#username').fill(process.env.EULAB_ADMIN_USERNAME);await page.locator('#password').fill(process.env.EULAB_ADMIN_PASSWORD);await page.locator('#kc-login').click();
  await page.getByRole('heading',{name:'Panoramica',exact:true}).waitFor();assert(token);
  const root=`${docker?'http://api:3000':'http://localhost:8088'}/v1/installations/${process.env.QA_INSTALLATION_ID}/whatsapp`;

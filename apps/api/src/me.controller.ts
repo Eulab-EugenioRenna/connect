@@ -3,11 +3,12 @@ import {ApiBearerAuth,ApiTags} from '@nestjs/swagger';
 import {RequestContext} from './auth.js';
 import {Database} from './database.js';
 import {IdentitiesService} from './identities.service.js';
+import {SiteIconService} from './site-icon.service.js';
 
 /** Why an application is not usable yet; `ready` and `first_access` can be opened. */
 export type PortalAppState='ready'|'first_access';
 
-export interface PortalApplication {installationId:string;appId:string;appName:string;description:string;customerId:string;customerName:string;url:string;state:PortalAppState}
+export interface PortalApplication {installationId:string;appId:string;appName:string;description:string;customerId:string;customerName:string;url:string;state:PortalAppState;icon:string|null}
 
 /**
  * Personal portal: who I am and which applications I can open. Same rules as
@@ -16,7 +17,7 @@ export interface PortalApplication {installationId:string;appId:string;appName:s
  */
 @Controller('v1/me') @ApiTags('Profilo personale') @ApiBearerAuth()
 export class MeController {
- constructor(private readonly db:Database,private readonly identities:IdentitiesService){}
+ constructor(private readonly db:Database,private readonly identities:IdentitiesService,private readonly siteIcons:SiteIconService){}
 
  @Get() async me(@Req() req:RequestContext){
   const p=req.principal;
@@ -48,8 +49,11 @@ export class MeController {
      AND NOT EXISTS(SELECT 1 FROM app_access_revocations rv WHERE rv.customer_id=i.customer_id AND rv.app_id=i.app_id AND rv.subject=m.subject)
      AND (lk.local_user_id IS NOT NULL OR EXISTS(SELECT 1 FROM assignments x WHERE x.subject=m.subject AND x.customer_id=i.customer_id AND x.app_id=i.app_id))
    ORDER BY a.name,c.name,i.domain`,[subject]);
-  return rows.map((r:any)=>({installationId:r.id,appId:r.app_id,appName:r.app_name,description:r.description||'',customerId:r.customer_id,customerName:r.customer_name,
-   url:entryUrl(r.domain,r.base_path),state:r.linked?'ready':'first_access'}));
+  const apps=rows.map((r:any)=>({installationId:r.id,appId:r.app_id,appName:r.app_name,description:r.description||'',customerId:r.customer_id,customerName:r.customer_name,
+   url:entryUrl(r.domain,r.base_path),state:(r.linked?'ready':'first_access') as PortalAppState,icon:null as string|null}));
+  const origin=(u:string)=>{try{return new URL(u).origin;}catch{return '';}};
+  const icons=this.siteIcons.icons(apps.map(a=>origin(a.url)));
+  return apps.map(a=>({...a,icon:icons.get(origin(a.url))||null}));
  }
 }
 

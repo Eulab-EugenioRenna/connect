@@ -33,8 +33,8 @@ await page.route('**/*',async route=>{
 let n=0;const shot=async name=>{await page.waitForTimeout(350);await page.screenshot({path:`${out}/${String(++n).padStart(2,'0')}-${name}.png`,fullPage:true});};
 const nav=name=>page.getByRole('navigation',{name:'Navigazione principale'}).getByRole('button',{name,exact:true});
 const go=async name=>{if(width<=760&&!(await page.locator('.sidebar.open').count()))await page.getByRole('button',{name:'Apri navigazione'}).click();await nav(name).click();};
-await page.goto('https://connect.test/');await page.getByRole('button',{name:/Accedi con EULab SSO/}).waitFor();await shot('login');
-await page.getByRole('button',{name:/Accedi con EULab SSO/}).click();await page.getByRole('heading',{name:'Panoramica',exact:true}).waitFor();
+await page.goto('https://connect.test/');await page.getByRole('button',{name:/Accedi con EULab SSO/i}).waitFor();await shot('login');
+await page.getByRole('button',{name:/Accedi con EULab SSO/i}).click();await page.getByRole('heading',{name:'Panoramica',exact:true}).waitFor();
 // dati di esempio, solo nel backend in memoria
 const company=(await h.request('/v1/customers','POST',{name:'Salone Aurora',reference:'Cliente di prova'})).body;
 await page.getByRole('button',{name:'Aggiorna',exact:true}).click();await go('App e siti');await page.getByRole('button',{name:'Aggiungi app'}).click();await page.waitForTimeout(300);

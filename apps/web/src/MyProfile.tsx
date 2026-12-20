@@ -1,14 +1,17 @@
 import React,{useEffect,useState} from 'react';
 import type {ConnectBrowser} from '../../../packages/sdk/src/browser';
 
-type PortalApp={installationId:string;appId:string;appName:string;description:string;customerName:string;url:string;state:'ready'|'first_access'};
+type PortalApp={installationId:string;appId:string;appName:string;description:string;customerName:string;url:string;state:'ready'|'first_access';icon:string|null};
 type Me={subject:string;admin:boolean;displayName:string;firstName:string;lastName:string;email:string;emailVerified:boolean;applications:PortalApp[]};
 type Security={totp:boolean;emailVerified:boolean;preferredMethod:'auto'|'totp'|'email';requiredActions:string[];authenticators:{id:string;name:string;createdAt?:number}[]};
 
+/** Descrizioni tecniche messe in automatico da Connect: non dicono niente alla persona. */
+const technical=/^Applicazione registrata dalla sorgente/i;
+const host=(u:string)=>{try{return new URL(u).host;}catch{return '';}};
 const initials=(name:string)=>name.split(/\s+/).filter(Boolean).slice(0,2).map(p=>p[0]!.toUpperCase()).join('')||'EU';
 
 /**
- * Personal area of EULab Connect: for contacts without admin rights (and for
+ * Personal area of EULAB Connect: for contacts without admin rights (and for
  * admins from the menu). Profile, protection and the applications they can open.
  */
 export function MyProfile({sdk,embedded=false}:{sdk:ConnectBrowser;embedded?:boolean}){
@@ -38,19 +41,21 @@ export function MyProfile({sdk,embedded=false}:{sdk:ConnectBrowser;embedded?:boo
    </section>
    <section className="card mt" aria-labelledby="my-apps">
     <h2 id="my-apps">Le tue applicazioni</h2>
-    <p className="muted mt">Le app a cui la tua azienda ti ha dato accesso. Entri con lo stesso account EULab.</p>
+    <p className="muted mt">Le app a cui la tua azienda ti ha dato accesso. Entri con lo stesso account EULAB.</p>
     {!ready.length&&<p className="empty mt">Nessuna applicazione abilitata per il tuo account. Chiedi all’amministratore della tua azienda di assegnarti un ruolo.</p>}
-    <div className="grid3 mt">{ready.map(app=><article className="product" key={app.installationId}>
-     <div className="product-head"><div className="product-icon" aria-hidden="true">{initials(app.appName)}</div><div><strong>{app.appName}</strong><div className="small muted">{app.customerName}</div></div></div>
-     {app.description&&<p className="small muted mt">{app.description}</p>}
-     <div className="product-footer mt"><span className={`badge ${app.state==='ready'?'green':'amber'}`}><span className="dot"/>{app.state==='ready'?'Pronta':'Primo accesso'}</span>
-      <a className="btn primary" href={app.url} target="_blank" rel="noopener noreferrer">Apri {app.appName} ↗</a></div>
-    </article>)}</div>
+    <div className="app-cards mt">{ready.map(app=><a className="app-card" key={app.installationId} href={app.url} target="_blank" rel="noopener noreferrer" aria-label={`Apri ${app.appName} (${app.customerName})`}>
+     <div className="app-card-top">
+      <div className={'app-card-icon'+(app.icon?' real':'')} aria-hidden="true">{app.icon?<img src={app.icon} alt=""/>:initials(app.appName)}</div>
+      <span className={`badge ${app.state==='ready'?'green':'amber'}`}><span className="dot"/>{app.state==='ready'?'Pronta':'Primo accesso'}</span>
+     </div>
+     <div className="app-card-body"><h3>{app.appName}</h3><p className="muted">{app.customerName}</p>{app.description&&!technical.test(app.description)&&<p className="small muted">{app.description}</p>}</div>
+     <div className="app-card-foot"><span className="app-card-host">{host(app.url)}</span><span className="app-card-open">Apri ↗</span></div>
+    </a>)}</div>
    </section>
    <div className="grid2 mt">
     <section className="card" aria-labelledby="my-profile">
      <h2 id="my-profile">Profilo</h2>
-     <form className="mt" onSubmit={e=>{e.preventDefault();void run(async()=>{await sdk.request('/v1/security/me/profile','PUT',{firstName:form.firstName.trim(),lastName:form.lastName.trim()});await load();},'Profilo aggiornato in tutte le app EULab.');}}>
+     <form className="mt" onSubmit={e=>{e.preventDefault();void run(async()=>{await sdk.request('/v1/security/me/profile','PUT',{firstName:form.firstName.trim(),lastName:form.lastName.trim()});await load();},'Profilo aggiornato in tutte le app EULAB.');}}>
       <div className="field-grid">
        <div className="field"><label htmlFor="me-first">Nome</label><input id="me-first" required maxLength={100} value={form.firstName} onChange={e=>setForm({...form,firstName:e.target.value})}/></div>
        <div className="field"><label htmlFor="me-last">Cognome</label><input id="me-last" required maxLength={100} value={form.lastName} onChange={e=>setForm({...form,lastName:e.target.value})}/></div>
@@ -62,7 +67,7 @@ export function MyProfile({sdk,embedded=false}:{sdk:ConnectBrowser;embedded?:boo
     <section className="card" aria-labelledby="my-security">
      <h2 id="my-security">Password e verifica</h2>
      <div className="stack mt">
-      <div className="row between"><div><strong>Password</strong><div className="small muted">Si apre la schermata sicura EULab, poi torni qui.</div></div><button className="btn" disabled={busy} onClick={()=>void run(()=>sdk.login({action:'UPDATE_PASSWORD',returnTo:location.href}),'')}>Cambia password</button></div>
+      <div className="row between"><div><strong>Password</strong><div className="small muted">Si apre la schermata sicura EULAB, poi torni qui.</div></div><button className="btn" disabled={busy} onClick={()=>void run(()=>sdk.login({action:'UPDATE_PASSWORD',returnTo:location.href}),'')}>Cambia password</button></div>
       {security&&<>
        <div className="row between mt"><div><strong>App di autenticazione</strong><div className="small muted">{security.totp?`Attiva${security.authenticators.length?': '+security.authenticators.map(a=>a.name).join(', '):''}`:'Non configurata'}</div></div><button className="btn" disabled={busy} onClick={()=>void run(()=>sdk.configureMfa(location.href),'')}>{security.totp?'Aggiungi app':'Configura'}</button></div>
        {security.authenticators.map(a=><div className="row between" key={a.id}><span className="small">{a.name}</span><button className="text-button" disabled={busy} onClick={()=>{if(confirm('Rimuovere questa app? Per sicurezza verranno chiuse tutte le tue sessioni.'))void run(async()=>{await sdk.request('/v1/security/me/authenticators/'+encodeURIComponent(a.id),'DELETE');await sdk.logout();},'');}}>Rimuovi</button></div>)}
@@ -77,8 +82,8 @@ export function MyProfile({sdk,embedded=false}:{sdk:ConnectBrowser;embedded?:boo
  </>;
  if(embedded)return body;
  return <main className="workspace" style={{maxWidth:'72rem',margin:'0 auto',padding:'2rem 1.25rem'}}>
-  <header className="topbar"><div className="logo"><img className="brand-logo" src={`${window.EULAB_CONFIG.adminBasePath||'/'}brand/logo.svg`} alt="EULab Connect"/></div><div className="topright"><button className="text-button" disabled={busy} onClick={()=>void run(load,'')}>Aggiorna</button><button className="btn" onClick={()=>sdk.logout()}>Esci</button></div></header>
-  <div className="page-heading"><div><h1>Il tuo account EULab</h1><p>Profilo, sicurezza e accesso alle applicazioni abilitate. La console di amministrazione è riservata agli amministratori EULab.</p></div></div>
+  <header className="topbar"><div className="logo"><img className="brand-logo" src={`${window.EULAB_CONFIG.adminBasePath||'/'}brand/logo.svg`} alt="EULAB Connect"/></div><div className="topright"><button className="text-button" disabled={busy} onClick={()=>void run(load,'')}>Aggiorna</button><button className="btn" onClick={()=>sdk.logout()}>Esci</button></div></header>
+  <div className="page-heading"><div><h1>Il tuo account EULAB</h1><p>Profilo, sicurezza e accesso alle applicazioni abilitate. La console di amministrazione è riservata agli amministratori EULAB.</p></div></div>
   {body}
  </main>;
 }
