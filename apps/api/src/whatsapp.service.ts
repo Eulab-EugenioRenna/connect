@@ -28,6 +28,7 @@ export class WhatsAppService implements OnModuleDestroy {
        AND (SELECT count(*) FROM wa_sessions s WHERE s.runner_id=r.id AND s.closed_at IS NULL)<r.capacity ORDER BY r.id LIMIT 1 FOR UPDATE OF r`)).rows[0];
      if(!runner)throw new ServiceUnavailableException('Nessun runner disponibile');
      const id=randomUUID();await db.query("INSERT INTO wa_sessions(id,installation_id,runner_id,state,link_phone,owner_subject) VALUES($1,$2,$3,'queued',$4,$5)",[id,installationId,runner.id,linkPhone,personal?p.subject:null]);
+     if(personal)await db.query('INSERT INTO wa_session_apps(session_id,installation_id,added_by) VALUES($1,$2,$3)',[id,installationId,p.subject]);
      await audit(db,p.subject!,'whatsapp.connect',id,{installationId,method:linkPhone?'link_code':'qr'});return {id,state:'queued'};
    });
  }
@@ -36,8 +37,12 @@ export class WhatsAppService implements OnModuleDestroy {
  }
  async disconnect(installationId:string,id:string,p:Principal) {
    const current=await this.session(installationId,id);
-   // Da un'app aggiunta si toglie solo quell'app: la connessione resta alla persona e alle altre app.
-   if(current.installation_id!==installationId)return this.unshare(id,installationId,p);
+   // La connessione di una persona è del suo account: un'app può solo smettere di usarla. Si scollega dal profilo.
+   if(current.owner_subject)return this.unshare(id,installationId,p);
+   return this.close(id,p);
+ }
+ /** Chiude davvero la connessione (numero scollegato dal telefono per tutte le app). */
+ async close(id:string,p:Principal){
    return this.db.transaction(async db=>{const result=await db.query("UPDATE wa_sessions SET state='disconnecting',qr=null WHERE id=$1 AND closed_at IS NULL RETURNING id",[id]);if(!result.rowCount)throw new ConflictException('Sessione già chiusa');await audit(db,p.subject!,'whatsapp.disconnect.request',id);return {id,state:'disconnecting'};});
  }
  async enqueue(installationId:string,sessionId:string,payload:unknown,idempotencyKey:string,p:Principal) {
