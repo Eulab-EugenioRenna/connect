@@ -189,3 +189,6 @@ td:has(>.table-actions){text-align:right}
 .wa-toggle{display:flex;align-items:center;gap:12px}
 .wa-start form{display:flex;flex-direction:column;gap:14px}
 .wa-app:last-child{border-bottom:0}
+.wa-choose{border:1px solid var(--line);border-radius:16px;padding:14px 18px;margin:0;display:flex;flex-direction:column;gap:10px}
+.wa-choose legend{padding:0 6px;font-size:12px;color:var(--muted)}
+.wa-check{display:flex;align-items:center;gap:10px;cursor:pointer}.wa-check input{accent-color:var(--lime);width:16px;height:16px}

@@ -18,7 +18,7 @@ export class WhatsAppController {
  constructor(private readonly wa:WhatsAppService,private readonly db:Database,private readonly policy:Authorization) {}
  private async access(req:RequestContext,id:string,permission:string){parse(uuid,id);await this.policy.require(req.principal,id,permission);}
  @Get('sessions') async sessions(@Param('installationId') i:string,@Req() req:RequestContext) {
-   await this.access(req,i,'whatsapp.read');return this.db.query(`SELECT s.id,s.number,s.archive_id,s.state,s.runner_id,s.sync_status,s.sync_count,s.sync_limit,s.created_at,s.closed_at,s.delete_requested,COALESCE(r.heartbeat_at>now()-interval '20 seconds',false) AS runner_online,(s.installation_id<>$1) AS shared,(s.owner_subject IS NOT NULL) AS personal FROM wa_sessions s LEFT JOIN runners r ON r.id=s.runner_id WHERE wa_serves(s.id,$1::uuid) ORDER BY s.created_at DESC`,[i]);
+   await this.access(req,i,'whatsapp.read');return this.db.query(`SELECT s.id,s.number,s.archive_id,s.state,s.runner_id,s.sync_status,s.sync_count,s.sync_limit,s.created_at,s.closed_at,s.delete_requested,COALESCE(r.heartbeat_at>now()-interval '20 seconds',false) AS runner_online,(s.owner_subject IS NOT NULL) AS shared,(s.owner_subject IS NOT NULL) AS personal FROM wa_sessions s LEFT JOIN runners r ON r.id=s.runner_id WHERE wa_serves(s.id,$1::uuid) ORDER BY s.created_at DESC`,[i]);
  }
  @Post('sessions') @ApiInput(connectSchema) async connect(@Param('installationId') i:string,@Req() req:RequestContext,@Body() body:unknown){
    await this.access(req,i,'whatsapp.manage');
@@ -33,7 +33,7 @@ export class WhatsAppController {
    await this.access(req,i,'whatsapp.manage');parse(uuid,id);const s=await this.wa.session(i,id);return {state:s.state,method:s.link_phone?'phone':'qr',qr:s.state==='pairing'&&!s.link_phone?s.qr:null,linkCode:s.state==='pairing'?s.link_code??null:null};
  }
  @Post('sessions/:id/disconnect') async disconnect(@Param('installationId') i:string,@Param('id') id:string,@Req() req:RequestContext){await this.access(req,i,'whatsapp.manage');parse(uuid,id);return this.wa.disconnect(i,id,req.principal);}
- @Get('archives') async archives(@Param('installationId') i:string,@Req() req:RequestContext) {await this.access(req,i,'whatsapp.read');return this.db.query('SELECT a.*,(a.installation_id<>$1) AS shared FROM wa_archives a WHERE wa_archive_serves(a.id,$1::uuid) ORDER BY a.created_at DESC',[i]);}
+ @Get('archives') async archives(@Param('installationId') i:string,@Req() req:RequestContext) {await this.access(req,i,'whatsapp.read');return this.db.query('SELECT a.*,EXISTS(SELECT 1 FROM wa_sessions s WHERE s.archive_id=a.id AND s.owner_subject IS NOT NULL) AS shared FROM wa_archives a WHERE wa_archive_serves(a.id,$1::uuid) ORDER BY a.created_at DESC',[i]);}
  /**
   * Removing a connection never deletes history: a linked number is disconnected and its
   * archive stays for the licence (linking the same number again continues it). Only a
@@ -41,7 +41,7 @@ export class WhatsAppController {
   */
  @Delete('sessions/:id') async deleteSession(@Param('installationId') i:string,@Param('id') id:string,@Req() req:RequestContext){
    await this.access(req,i,'whatsapp.manage');parse(uuid,id);const session=await this.wa.session(i,id);
-   if(session.installation_id!==i){await this.wa.unshare(id,i,req.principal);return {removed:false,state:'removed_from_app',historyKept:true};}
+   if(session.owner_subject){await this.wa.unshare(id,i,req.principal);return {removed:false,state:'removed_from_app',historyKept:true};}
    if(session.archive_id){
      if(!session.closed_at&&session.state!=='disconnecting')await this.wa.disconnect(i,id,req.principal);
      return {removed:false,state:session.closed_at?'disconnected':'disconnecting',historyKept:true};

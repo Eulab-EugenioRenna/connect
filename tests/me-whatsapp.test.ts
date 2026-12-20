@@ -25,16 +25,16 @@ test('WhatsApp della persona: una connessione sola, usata da più app EULAB', as
  assert.deepEqual(state.apps.map((a:any)=>[a.appName,a.using]),[['ALORA',false],['Agenda',false]]);
 
  // Solo app che la persona può aprire.
- assert.equal((await h.request('/v1/me/whatsapp','POST',{installationId:other},auth)).status,403);
+ assert.equal((await h.request('/v1/me/whatsapp','POST',{installationIds:[other]},auth)).status,403);
  // Collegamento da ALORA: la connessione è della persona.
- const created=await h.request('/v1/me/whatsapp','POST',{installationId:alora,phone:'+39 333 1234567'},auth);
+ const created=await h.request('/v1/me/whatsapp','POST',{installationIds:[alora],phone:'+39 333 1234567'},auth);
  assert.equal(created.status,201,JSON.stringify(created.body));
  const sessionId=created.body.id;
  assert.equal((await q('SELECT owner_subject,installation_id FROM wa_sessions WHERE id=$1',[sessionId]))[0].owner_subject,me);
- assert.equal((await h.request('/v1/me/whatsapp','POST',{installationId:agenda},auth)).status,409,'un solo WhatsApp per persona');
+ assert.equal((await h.request('/v1/me/whatsapp','POST',{installationIds:[agenda]},auth)).status,409,'un solo WhatsApp per persona');
  state=await get();
  assert.equal(state.connection.id,sessionId);assert.equal(state.connection.method,'phone');
- assert.deepEqual(state.apps.map((a:any)=>[a.appName,a.using,a.home]),[['ALORA',true,true],['Agenda',false,false]]);
+ assert.deepEqual(state.apps.map((a:any)=>[a.appName,a.using]),[['ALORA',true],['Agenda',false]]);
 
  // L'altra app vede subito la stessa connessione.
  assert.equal((await h.request('/v1/me/whatsapp/apps/'+agenda,'POST',undefined,auth)).status,200);
@@ -52,15 +52,25 @@ test('WhatsApp della persona: una connessione sola, usata da più app EULAB', as
  const targets=await q('SELECT installation_id FROM webhook_endpoints WHERE wa_serves($1,installation_id) ORDER BY url',[sessionId]);
  assert.deepEqual(targets.map((r:any)=>r.installation_id),[agenda,alora]);
 
- // Tolta da un'app: la connessione resta alla persona e all'app dove è nata.
- assert.equal((await h.request('/v1/me/whatsapp/apps/'+alora,'DELETE',undefined,auth)).status,400);
- assert.equal((await h.request('/v1/me/whatsapp/apps/'+agenda,'DELETE',undefined,auth)).status,200);
- assert.equal((await h.request(`/v1/installations/${agenda}/whatsapp/sessions`,'GET')).body.length,0);
+ // La connessione è dell'account: anche la prima app può smettere di usarla, e il numero resta collegato.
+ assert.equal((await h.request('/v1/me/whatsapp/apps/'+alora,'DELETE',undefined,auth)).status,200);
+ assert.equal((await h.request(`/v1/installations/${alora}/whatsapp/sessions`,'GET')).body.length,0);
+ assert.equal((await h.request(`/v1/installations/${alora}/whatsapp/archives/${archive}/messages`,'GET')).body.length,0,'l\'app tolta non legge più');
+ assert.equal((await h.request(`/v1/installations/${agenda}/whatsapp/archives/${archive}/messages`,'GET')).body.length,1);
+ // Anche dall'app «scollega» toglie solo quell'app, non il numero.
+ assert.equal((await h.request(`/v1/installations/${agenda}/whatsapp/sessions/${sessionId}/disconnect`,'POST')).status,201);
  assert.equal((await q("SELECT state FROM wa_sessions WHERE id=$1",[sessionId]))[0].state,'connected');
+ assert.equal((await get()).apps.filter((a:any)=>a.using).length,0);
+ // Ridata ad Agenda; poi l'app ALORA (appoggio dell'archivio) viene eliminata: la connessione passa ad Agenda e resta viva.
+ assert.equal((await h.request('/v1/me/whatsapp/apps/'+agenda,'POST',undefined,auth)).status,200);
+ assert.equal((await h.request(`/v1/installations/${alora}`,'DELETE')).status,200);
+ assert.equal((await q("SELECT installation_id,state FROM wa_sessions WHERE id=$1",[sessionId]))[0].installation_id,agenda);
+ assert.equal((await q("SELECT installation_id FROM wa_archives WHERE id=$1",[archive]))[0].installation_id,agenda);
+ assert.equal((await h.request(`/v1/installations/${agenda}/whatsapp/archives/${archive}/messages`,'GET')).body.length,1);
  // Scollegare dal profilo chiude la connessione per tutte le app.
  assert.equal((await h.request('/v1/me/whatsapp/disconnect','POST',undefined,auth)).status,200);
  assert.equal((await q("SELECT state FROM wa_sessions WHERE id=$1",[sessionId]))[0].state,'disconnecting');
  const actions=(await q("SELECT action FROM audit WHERE target=$1 ORDER BY id",[sessionId])).map((r:any)=>r.action);
- assert.deepEqual(actions,['whatsapp.connect','whatsapp.share','whatsapp.unshare','whatsapp.disconnect.request']);
+ assert.deepEqual(actions,['whatsapp.connect','whatsapp.share','whatsapp.unshare','whatsapp.unshare','whatsapp.share','whatsapp.disconnect.request']);
  }finally{await h.close();}
 });
