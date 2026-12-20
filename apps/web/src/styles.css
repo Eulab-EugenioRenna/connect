@@ -135,3 +135,9 @@ details summary{color:var(--muted)}details summary:hover{color:var(--lime)}
 .migration-target h4{font-family:var(--mono);font-weight:500;letter-spacing:.1em;text-transform:uppercase;color:var(--mute-2)}.migration-disclosure summary{color:var(--muted)}
 @media(max-width:760px){.sidebar{box-shadow:none;border-right:1px solid var(--line)}.stat-number{font-size:52px;margin:10px 0}.login h1{font-size:52px}.login-card{padding:28px}.page-heading{padding-bottom:20px;margin-bottom:24px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+/* Pulsanti di salvataggio e azione: sempre in basso a destra, staccati dai campi (richiesta di Eugenio, 20/12). */
+form>.btn,.card>.btn,.card>div>.btn:last-child:only-of-type,form>button:last-child{display:flex;width:fit-content;margin:24px 0 0 auto}
+form>.row:last-child,.card>.row:last-child:has(>.btn){justify-content:flex-end;margin-top:24px}
+.table-actions{justify-content:flex-end;row-gap:8px;column-gap:8px;margin-left:auto}
+td:has(>.table-actions){text-align:right}
+@media(max-width:760px){form>.btn,.card>.btn,form>button:last-child{width:100%;justify-content:center}.table-actions{justify-content:flex-start}}
