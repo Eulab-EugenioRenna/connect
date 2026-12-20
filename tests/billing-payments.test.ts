@@ -213,3 +213,27 @@ test('Pagamento: due account diversi per la stessa email, serve un amministrator
   const ev=await events(h);assert.equal(ev.length,1);assert.equal(ev[0].deliveries,1);
  }finally{await h.close();}
 });
+
+test('Kit @eulab/connect: catalogo di vendita, client dei pagamenti ed evento firmato',async()=>{
+ const {defineBilling,ConnectBilling,ConnectBillingError,parseBillingEvent}=await import('../packages/sdk/src/billing.js');
+ const {signature}=await import('../apps/api/src/security.js');
+ const matrix=defineBilling({appId:'menu-ai',version:1,functions,billing:structuredClone(billing) as any});
+ assert.equal(matrix.schemaVersion,2);assert.deepEqual(matrix.billing.plans.map(p=>p.key),['base','pro']);
+ assert.throws(()=>defineBilling({appId:'menu-ai',version:1,functions,billing:{...billing,plans:[{key:'x',name:'X',functions:['fantasma'],prices:{month:1}}]} as any}),ConnectBillingError);
+ const h=await harness();try{
+  const {stripe,src}=await setup(h);await h.request('/v1/applications/menu-ai/billing/settings','PUT',{enabled:true});
+  const client=new ConnectBilling({apiUrl:await h.listen(),sourceId:src.id,secret:src.secret});
+  const hook=await client.registerWebhook(origin+'/api/connect/events');assert.equal(typeof hook.secret,'string');
+  assert.equal(await client.subscription('nessuno'),null);
+  await assert.rejects(client.checkout({localTenantId:'nessuno',plan:'pro',cycle:'month',successUrl:origin+'/ok',cancelUrl:origin+'/no'},'k1'),(e:any)=>e instanceof ConnectBillingError&&e.status===404);
+  await assert.rejects(new ConnectBilling({apiUrl:await h.listen(),sourceId:src.id,secret:'sbagliato'}).subscription('x'),(e:any)=>e.status===401);
+  assert.ok(stripe);
+  // evento firmato come lo firma il runner di Connect
+  const body=JSON.stringify({id:'e1',kind:'billing.subscription.updated',createdAt:new Date().toISOString(),installationId:'i',sessionId:null,payload:{reason:'renewed',subscription:{appId:'menu-ai',localTenantId:'t',customerId:'c',version:3,source:'stripe',plan:'pro',cycle:'month',addons:[],status:'active',access:true,currentPeriodEnd:null,cancelAtPeriodEnd:false,bundle:null,lastPayment:null}}});
+  const ts=String(Math.floor(Date.now()/1000)),headers={'x-eulab-event-id':'e1','x-eulab-timestamp':ts,'x-eulab-signature':signature(hook.secret,ts,body)};
+  assert.equal(parseBillingEvent(hook.secret,body,headers)?.payload.subscription.version,3);
+  assert.equal(parseBillingEvent(hook.secret,body+' ',headers),null);
+  assert.equal(parseBillingEvent('altro',body,headers),null);
+  assert.equal(parseBillingEvent(hook.secret,body,new Headers(headers))?.id,'e1');
+ }finally{await h.close();}
+});
