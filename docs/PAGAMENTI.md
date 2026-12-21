@@ -88,7 +88,7 @@ Chiamate **solo dal backend** del prodotto, mai dal browser.
 - `Authorization: Bearer <segreto della sorgente>` e `X-Connect-Source: <sourceId>` (le stesse credenziali di `app-onboarding`, vedi [ATTIVAZIONE-MIGRAZIONE.md](ATTIVAZIONE-MIGRAZIONE.md))
 - JSON, `Cache-Control: no-store`
 - Le scritture vogliono `Idempotency-Key`: stessa chiave e stesso corpo = stessa risposta; stessa chiave e corpo diverso = `409 idempotency_conflict`
-- Errori: `{ "code": "...", "message": "..." }` con stato HTTP coerente. Codici: `unknown_plan`, `unknown_addon`, `already_subscribed`, `no_subscription`, `billing_disabled`, `activation_closed`, `tenant_suspended`, `idempotency_conflict`, `billing_unavailable`
+- Errori: `{ "code": "...", "message": "..." }` con stato HTTP coerente. Codici: `unknown_plan`, `unknown_addon`, `already_subscribed`, `no_subscription`, `billing_disabled`, `activation_closed`, `tenant_suspended`, `idempotency_conflict`, `billing_unavailable`, `not_pausable`, `not_paused`, `subscription_paused`
 
 ### 4.1 `POST /v1/billing/checkout`
 
@@ -126,6 +126,25 @@ Connect aggiorna le righe dell'abbonamento; conguagli e date li calcola Stripe. 
 ### 4.4 `POST /v1/billing/portal`
 
 `{ "localTenantId": "tenant-3f…", "returnUrl": "https://menu.example/app/impostazioni" }` → `{ "url": "…" }`. Portale di Stripe per carta, fatture e disdetta.
+
+### 4.6 `POST /v1/billing/pause` e `POST /v1/billing/resume`
+
+Decisione di Eugenio (21/12/2026): **la pausa spegne il servizio e conserva i giorni già pagati.**
+
+`{ "localTenantId": "tenant-3f…" }`, con `Idempotency-Key`. Risposta `200` con l'oggetto § 6; lo stesso stato arriva anche come evento.
+
+**Pausa:**
+- Si può mettere in pausa solo un abbonamento `active` o `trialing` senza disdetta in corso. Altrimenti `409 not_pausable`: chi ha un rinnovo da pagare deve pagare prima, chi ha disdetto lascia scadere.
+- Con la pausa diventa `status: "paused"` e `access: false`: licenza sospesa, menu e funzioni spenti ovunque.
+- `pause.remainingDays` dice quanti giorni pagati restano da parte.
+- Stripe non incassa più: le fatture del periodo in pausa vengono annullate.
+
+**Ripresa:**
+- Solo da `paused`, altrimenti `409 not_paused`.
+- I giorni conservati tornano tutti, senza addebito: lo stato diventa `trialing` fino alla nuova `currentPeriodEnd`, poi i rinnovi ripartono da lì.
+- Se restava meno di un'ora, il nuovo periodo parte subito e si paga alla ripresa.
+
+**Durata:** non c'è una durata massima: la pausa finisce solo con la ripresa (o con la disdetta dal portale). Mentre è in pausa non si apre un secondo abbonamento: il pagamento nuovo (§ 4.1) risponde `409 subscription_paused`. Chi vuole un altro piano riprende e poi cambia (§ 4.3).
 
 ### 4.5 `GET /v1/billing/subscription?localTenantId=tenant-3f…`
 
@@ -168,12 +187,14 @@ Il piano decide le funzioni **comprate** dalla licenza; ogni cambio di piano o d
   "access": true,
   "currentPeriodEnd": "2027-01-20T10:00:00Z",
   "cancelAtPeriodEnd": false,
+  "pause": null,
   "bundle": null,
   "lastPayment": { "amount": 6399, "currency": "eur", "at": "2026-12-20T10:00:00Z" }
 }
 ```
 
 - Importi in **centesimi**, date ISO 8601 in UTC.
+- `pause`: `null`, oppure `{ "since": "2026-12-21T10:00:00Z", "remainingDays": 12 }` quando `status` è `paused` (§ 4.6). Nuovo nella 0.16 del kit: chi usa la 0.15 lo ignora.
 - `bundle`: `null`, oppure il codice del pacchetto che include questo piano (§ 11). Oggi è sempre `null`.
 - `version` cresce di uno a ogni cambio. Il prodotto ignora ciò che ha `version` minore o uguale a quella che ha già salvato.
 - `status` è quello di Stripe, senza traduzioni: `trialing`, `active`, `past_due`, `canceled`, `unpaid`, `incomplete`, `incomplete_expired`, `paused`. Per i contratti: `active` o `canceled`.
@@ -186,7 +207,7 @@ Il piano decide le funzioni **comprate** dalla licenza; ogni cambio di piano o d
 
 Chi disdice resta `active` con `cancelAtPeriodEnd: true` fino a `currentPeriodEnd`, poi diventa `canceled`. Chi non paga un rinnovo resta `past_due` finché Stripe riprova (tempi impostati nella Dashboard di Stripe), poi `canceled` o `unpaid`: la tolleranza si regola lì, non nel codice.
 
-Quando `access` è `false` Connect sospende anche la licenza: l'accesso SSO e le funzioni cadono ovunque, non solo nel prodotto.
+Quando `access` è `false` Connect sospende anche la licenza: le funzioni cadono ovunque, non solo nel prodotto. L'accesso SSO cade per tutti tranne il **titolare**, che entra solo per pagare o riprendere (§ 10).
 
 ## 7. Da Connect al prodotto
 
@@ -215,7 +236,7 @@ Corpo:
 }
 ```
 
-`reason` è solo informativo (per messaggi ed email del prodotto): `checkout_completed`, `renewed`, `payment_failed`, `plan_changed`, `cancel_scheduled`, `cancel_reverted`, `canceled`, `reactivated`, `contract`. **La logica del prodotto non deve dipendere da `reason`**, solo da `subscription`.
+`reason` è solo informativo (per messaggi ed email del prodotto): `checkout_completed`, `renewed`, `payment_failed`, `plan_changed`, `cancel_scheduled`, `cancel_reverted`, `canceled`, `reactivated`, `paused`, `resumed`, `contract`. **La logica del prodotto non deve dipendere da `reason`**, solo da `subscription`.
 
 Cosa fa il prodotto quando riceve l'evento:
 
@@ -270,7 +291,21 @@ Il prodotto usa la facciata applicativa di `@eulab/connect` (`ConnectApplication
 
 **Persone della squadra.** Le aggiunge il titolare dal prodotto con `application.team.createUser(sessionId,input)`: identità Connect collegata al profilo locale, ruolo scelto, dentro le funzioni comprate e il numero di utenti del piano.
 
-Il kit `@eulab/connect` 0.15 aggiunge i metodi dei pagamenti (`application.billing.checkout|confirm|change|portal|subscription`) e i tipi del catalogo e dell'evento: il prodotto li usa invece delle chiamate HTTP del § 4, che restano il riferimento.
+Il kit `@eulab/connect` 0.16 aggiunge `application.billing.pause|resume` e il campo `pause` (§ 4.6). La 0.15 aggiunge i metodi dei pagamenti (`application.billing.checkout|confirm|change|portal|subscription`) e i tipi del catalogo e dell'evento: il prodotto li usa invece delle chiamate HTTP del § 4, che restano il riferimento.
+
+**Accesso solo per pagare.** Decisione di Eugenio (21/12/2026): chi ha già un profilo e ha l'abbonamento chiuso (disdetto, non pagato, in pausa) deve poter rientrare per pagare o riprendere.
+
+**Quando vale.** Una licenza sospesa **dai pagamenti** (Connect lo registra in `licenses.suspended_by = 'billing'`) non blocca il login del **titolare** (ruolo locale `owner`).
+
+**Cosa riceve il titolare.** Il login riesce con `permissions: []`, e `/v1/access` risponde `canLogin: true`, `reason: "billing_only"` e nessuna funzione.
+
+**Cosa deve fare il prodotto.**
+- Lo riconosce da `access: false` sull'abbonamento.
+- Gli mostra solo la pagina di pagamento: nuovo pagamento con `localTenantId` (§ 4.1) oppure ripresa (§ 4.6).
+
+**Chi resta fuori.**
+- Le persone della squadra restano fuori.
+- Una sospensione decisa da un amministratore (`suspended_by = 'admin'`) blocca tutti, e un pagamento non la toglie.
 
 ## 11. Pensato per EULAB One (pacchetto, in futuro)
 

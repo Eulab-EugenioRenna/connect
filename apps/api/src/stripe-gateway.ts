@@ -10,7 +10,7 @@ export type StripeMode='test'|'live';
 export interface StripeProductInput {id:string;name:string;active:boolean;metadata:Record<string,string>}
 export interface StripeCheckoutInput {prices:string[];customerEmail?:string;stripeCustomer?:string;reference:string;metadata:Record<string,string>;successUrl:string;cancelUrl:string;idempotencyKey:string}
 /** Abbonamento Stripe ridotto ai campi che servono a Connect (§ 6). */
-export interface StripeSubscriptionView {id:string;customer:string;status:string;cancelAtPeriodEnd:boolean;currentPeriodEnd:number|null;prices:string[];items:{id:string;price:string}[];metadata:Record<string,string>;lastPayment:{amount:number;currency:string;status:string;paidAt:number|null}|null}
+export interface StripeSubscriptionView {id:string;customer:string;status:string;cancelAtPeriodEnd:boolean;currentPeriodEnd:number|null;prices:string[];items:{id:string;price:string}[];metadata:Record<string,string>;paused:boolean;lastPayment:{amount:number;currency:string;status:string;paidAt:number|null}|null}
 export interface StripeEventView {id:string;type:string;object:any}
 export interface StripePriceInput {product:string;currency:string;unitAmount:number;interval:'month'|'year';taxBehavior:'inclusive'|'exclusive';lookupKey:string;metadata:Record<string,string>}
 
@@ -57,7 +57,7 @@ export class StripeGateway {
   // Dal 2025 la fine del periodo sta sulle voci dell'abbonamento.
   const end=items.map(i=>(i as any).current_period_end as number|undefined).filter(Boolean) as number[];
   return {id:s.id,customer:typeof s.customer==='string'?s.customer:s.customer.id,status:s.status,cancelAtPeriodEnd:s.cancel_at_period_end,
-   currentPeriodEnd:end.length?Math.min(...end):((s as any).current_period_end??null),prices:items.map(i=>i.price.id),items:items.map(i=>({id:i.id,price:i.price.id})),metadata:(s.metadata||{}) as Record<string,string>,
+   currentPeriodEnd:end.length?Math.min(...end):((s as any).current_period_end??null),prices:items.map(i=>i.price.id),items:items.map(i=>({id:i.id,price:i.price.id})),metadata:(s.metadata||{}) as Record<string,string>,paused:!!s.pause_collection,
    lastPayment:inv?{amount:inv.amount_paid,currency:inv.currency,status:inv.status||'',paidAt:inv.status_transitions?.paid_at??null}:null};
  }
  /** Verifica la firma Stripe del webhook (STRIPE_WEBHOOK_SECRET) e restituisce l'evento. */
@@ -77,6 +77,21 @@ export class StripeGateway {
    proration_behavior:'always_invoice',payment_behavior:'pending_if_incomplete',expand:['latest_invoice']},{idempotencyKey});
   const inv=s.latest_invoice&&typeof s.latest_invoice!=='string'?s.latest_invoice:null;
   return {pending:!!s.pending_update,actionUrl:s.pending_update&&inv?.hosted_invoice_url?inv.hosted_invoice_url:null};
+ }
+ /**
+  * Pausa (§ 4.6): Stripe non incassa più (le fatture del periodo vengono annullate) e Connect chiude l'accesso.
+  * I giorni pagati e non goduti restano nei metadati dell'abbonamento e tornano alla ripresa.
+  */
+ async pauseSubscription(id:string,metadata:Record<string,string>,idempotencyKey:string){
+  await this.stripe().subscriptions.update(id,{pause_collection:{behavior:'void'},metadata},{idempotencyKey});
+ }
+ /**
+  * Ripresa: i giorni conservati diventano un periodo senza addebito (trial_end), poi i rinnovi ripartono da lì.
+  * Senza giorni da restituire il nuovo periodo parte subito e si paga ora.
+  */
+ async resumeSubscription(id:string,trialEnd:number|null,idempotencyKey:string){
+  await this.stripe().subscriptions.update(id,{pause_collection:'' as any,metadata:{paused_at:'',paused_remaining_seconds:''},proration_behavior:'none',
+   ...(trialEnd?{trial_end:trialEnd}:({billing_cycle_anchor:'now'} as any))},{idempotencyKey});
  }
  /** Verifica della connessione per la pagina Pagamenti: account, webhook di Connect su Stripe. Mai segreti. */
  async health(webhookUrl:string){

@@ -14,9 +14,12 @@ export interface BillingMatrix extends Omit<FunctionMatrix,'schemaVersion'> {sch
 export interface BillingSubscription {
  appId:string;localTenantId:string|null;customerId:string|null;version:number;source:'stripe'|'contract';
  plan:string|null;cycle:BillingCycle|null;addons:string[];status:string;access:boolean;
- currentPeriodEnd:string|null;cancelAtPeriodEnd:boolean;bundle:string|null;lastPayment:{amount:number;currency:string;at:string}|null;
+ currentPeriodEnd:string|null;cancelAtPeriodEnd:boolean;
+ /** In pausa (status «paused», access false): da quando e quanti giorni già pagati tornano alla ripresa. Assente prima della 0.16. */
+ pause?:{since:string;remainingDays:number}|null;
+ bundle:string|null;lastPayment:{amount:number;currency:string;at:string}|null;
 }
-export type BillingReason='checkout_completed'|'renewed'|'payment_failed'|'plan_changed'|'cancel_scheduled'|'cancel_reverted'|'canceled'|'reactivated'|'contract'|'updated';
+export type BillingReason='checkout_completed'|'renewed'|'payment_failed'|'plan_changed'|'cancel_scheduled'|'cancel_reverted'|'canceled'|'reactivated'|'paused'|'resumed'|'contract'|'updated';
 export interface BillingEvent {id:string;kind:'billing.subscription.updated';createdAt:string;installationId:string|null;sessionId:null;payload:{reason:BillingReason;subscription:BillingSubscription}}
 
 export interface CheckoutBase {plan:string;cycle:BillingCycle;addons?:string[];successUrl:string;cancelUrl:string}
@@ -61,6 +64,10 @@ export class ConnectBilling {
  confirm(checkoutId:string){return this.call<{paid:boolean;subscription:BillingSubscription|null}>('POST','checkout/confirm',{checkoutId});}
  /** Situazione voluta, completa. Se il conguaglio va confermato dal cliente arriva `actionUrl`. */
  change(input:ChangeInput,idempotencyKey:string){return this.call<BillingSubscription&{actionUrl?:string}>('POST','change',{...input,addons:input.addons||[]},idempotencyKey);}
+ /** Mette in pausa: servizio spento ovunque, giorni pagati conservati. `409 not_pausable` se c'è un rinnovo da pagare o una disdetta in corso. */
+ pause(localTenantId:string,idempotencyKey:string){return this.call<BillingSubscription>('POST','pause',{localTenantId},idempotencyKey);}
+ /** Riprende: i giorni conservati tornano senza addebito, poi i rinnovi ripartono. `409 not_paused` se non è in pausa. */
+ resume(localTenantId:string,idempotencyKey:string){return this.call<BillingSubscription>('POST','resume',{localTenantId},idempotencyKey);}
  /** Portale Stripe: carta, fatture, disdetta. */
  portal(localTenantId:string,returnUrl:string){return this.call<{url:string}>('POST','portal',{localTenantId,returnUrl});}
  /** Lettura di riallineamento; `null` se l'azienda non ha abbonamenti. */

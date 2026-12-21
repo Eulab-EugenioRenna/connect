@@ -112,7 +112,7 @@ export class OnboardingService implements OnApplicationBootstrap,OnModuleDestroy
     const normalized=email.trim().toLowerCase();
     const rows=await this.db.query<any>(`SELECT alu.local_user_id,alu.local_tenant_id,alu.subject,alu.email,alu.first_name,alu.last_name,alu.role,alu.enabled AS local_enabled,
       i.id AS installation_id,i.customer_id,i.app_id AS installation_app_id,i.domain,i.secret_cipher,i.enabled AS installation_enabled,
-      sib.enabled AS binding_enabled,u.enabled AS identity_enabled,m.enabled AS member_enabled,l.state AS license_state,l.expires_at,
+      sib.enabled AS binding_enabled,u.enabled AS identity_enabled,m.enabled AS member_enabled,l.state AS license_state,l.suspended_by AS license_suspended_by,l.expires_at,
       EXISTS(SELECT 1 FROM app_access_revocations rv WHERE rv.customer_id=i.customer_id AND rv.app_id=i.app_id AND rv.subject=alu.subject) AS access_revoked,
       EXISTS(SELECT 1 FROM assignments a WHERE a.subject=alu.subject AND a.customer_id=i.customer_id AND a.app_id=i.app_id) AS role_assigned,
       COALESCE(stb.local_name,c.name) AS tenant_name,COALESCE(stb.local_slug,'') AS tenant_slug
@@ -125,7 +125,9 @@ export class OnboardingService implements OnApplicationBootstrap,OnModuleDestroy
       LEFT JOIN source_tenant_bindings stb ON stb.source_id=alu.source_id AND stb.local_tenant_id=alu.local_tenant_id
       LEFT JOIN customers c ON c.id=i.customer_id
       WHERE alu.source_id=$1 AND alu.app_id=$2 AND alu.email_normalized=$3`,[source.id,source.approved_app_id||source.app_id,normalized]);
-    if(rows.some(row=>!row.local_enabled||!row.binding_enabled||!row.installation_enabled||!row.identity_enabled||!row.member_enabled||row.access_revoked||(row.license_state&&row.license_state!=='active')))throw new ForbiddenException('Accesso già sospeso o revocato');
+    // Licenza sospesa dai pagamenti (abbonamento chiuso o in pausa): il titolare entra lo stesso, senza funzioni, solo per pagare o riprendere (PAGAMENTI.md § 10).
+    const billingOnly=(row:any)=>row.license_state==='suspended'&&row.license_suspended_by==='billing'&&row.role==='owner';
+    if(rows.some(row=>!row.local_enabled||!row.binding_enabled||!row.installation_enabled||!row.identity_enabled||!row.member_enabled||row.access_revoked||(row.license_state&&row.license_state!=='active'&&!billingOnly(row))))throw new ForbiddenException('Accesso già sospeso o revocato');
     if(source.integration_approved===false||!rows.length){
       const requests=await this.db.query<any>(`SELECT ${requestStatusProjection} FROM onboarding_requests r JOIN onboarding_practices p ON p.id=r.practice_id WHERE r.source_id=$1 AND r.app_id=$2 AND r.email_normalized=$3
         ORDER BY CASE WHEN r.state IN ('pending','approved','migrating','failed') THEN 0 ELSE 1 END,r.created_at DESC LIMIT 20`,[source.id,source.app_id,normalized]);
@@ -143,7 +145,8 @@ export class OnboardingService implements OnApplicationBootstrap,OnModuleDestroy
     if(!row.identity_enabled)throw new ForbiddenException('Identità sospesa o revocata');
     if(!row.member_enabled)throw new ForbiddenException('Appartenenza al cliente sospesa o revocata');
     if(row.access_revoked)throw new ForbiddenException('Accesso revocato per questa applicazione');
-    if(row.license_state!=='active'||(row.expires_at&&new Date(row.expires_at)<=new Date()))throw new ForbiddenException('Licenza non attiva o scaduta');
+    const onlyPay=billingOnly(row);
+    if(!onlyPay&&(row.license_state!=='active'||(row.expires_at&&new Date(row.expires_at)<=new Date())))throw new ForbiddenException('Licenza non attiva o scaduta');
     if(!row.role_assigned)throw new ForbiddenException('Ruolo applicativo non assegnato');
     if(!row.secret_cipher)throw new ServiceUnavailableException('Segreto server dell’installazione non disponibile: ruota le credenziali dal pannello');
     let installationSecret:string;
@@ -154,7 +157,7 @@ export class OnboardingService implements OnApplicationBootstrap,OnModuleDestroy
       JOIN assignments a ON a.subject=$3 AND a.customer_id=$2 AND a.app_id=p.app_id
       JOIN roles r ON r.id=a.role_id AND r.customer_id=a.customer_id AND r.app_id=a.app_id
       JOIN role_permissions rp ON rp.role_id=r.id AND rp.app_id=p.app_id AND rp.permission_key=p.key
-      WHERE p.app_id=$1 AND p.active=true ORDER BY p.key`,[source.approved_app_id||source.app_id,row.customer_id,row.subject])).map(p=>p.key);
+      WHERE p.app_id=$1 AND p.active=true ORDER BY p.key`,[source.approved_app_id||source.app_id,row.customer_id,row.subject])).map(p=>p.key).filter(()=>!onlyPay);
     const context={
       tenant:{id:row.local_tenant_id||row.customer_id,name:String(row.tenant_name||row.email).slice(0,120),slug:slugify(row.tenant_slug||row.tenant_name||row.customer_id)},
       binding:{customerId:row.customer_id,installationId:row.installation_id,secret:installationSecret},

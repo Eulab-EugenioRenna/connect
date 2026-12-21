@@ -5,7 +5,7 @@ import {Admin,Public,RequestContext} from './auth.js';
 import {parse,key} from './validation.js';
 import {ApiInput} from './openapi.js';
 import {BillingCatalogService} from './billing-catalog.service.js';
-import {BillingService,checkoutSchema,confirmSchema,webhookEndpointSchema,changeSchema,portalSchema} from './billing.service.js';
+import {BillingService,checkoutSchema,confirmSchema,webhookEndpointSchema,changeSchema,portalSchema,pauseSchema} from './billing.service.js';
 
 const settingsSchema=z.object({enabled:z.boolean()}).strict();
 
@@ -30,6 +30,8 @@ export class BillingController {
  @Public() @Post('checkout') @ApiInput(checkoutSchema as any) checkout(@Req() req:any,@Body() body:unknown,@Headers('idempotency-key') idem?:string){return this.payments.checkout(req,body,idem);}
  @Public() @Post('checkout/confirm') @HttpCode(200) @ApiInput(confirmSchema) confirm(@Req() req:any,@Body() body:unknown){return this.payments.confirm(req,body);}
  @Public() @Post('change') @HttpCode(200) @ApiInput(changeSchema) change(@Req() req:any,@Body() body:unknown,@Headers('idempotency-key') idem?:string){return this.payments.change(req,body,idem);}
+ @Public() @Post('pause') @HttpCode(200) @ApiInput(pauseSchema) pause(@Req() req:any,@Body() body:unknown,@Headers('idempotency-key') idem?:string){return this.payments.pause(req,body,idem);}
+ @Public() @Post('resume') @HttpCode(200) @ApiInput(pauseSchema) resume(@Req() req:any,@Body() body:unknown,@Headers('idempotency-key') idem?:string){return this.payments.resume(req,body,idem);}
  @Public() @Post('portal') @HttpCode(200) @ApiInput(portalSchema) portal(@Req() req:any,@Body() body:unknown){return this.payments.portal(req,body);}
  @Public() @Get('subscription') subscription(@Req() req:any,@Query('localTenantId') localTenantId:string){return this.payments.subscription(req,localTenantId);}
  @Public() @Put('webhook') @ApiInput(webhookEndpointSchema) webhook(@Req() req:any,@Body() body:unknown){return this.payments.registerWebhook(req,body);}

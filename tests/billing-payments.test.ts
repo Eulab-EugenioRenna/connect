@@ -24,6 +24,10 @@ function fakeStripe(){
   async retrieveSubscription(id:string){const s=structuredClone(subs.get(id));return {...s,items:s.prices.map((p:string)=>({id:'si_'+p,price:p}))};},
   changes:[] as any[],
   async changeSubscription(id:string,remove:string[],add:string[],key:string){const s=subs.get(id);(this as any).changes.push({remove,add,key});s.prices=s.prices.filter((p:string)=>!remove.includes('si_'+p)).concat(add);return {pending:false,actionUrl:null};},
+  pauses:[] as any[],
+  async pauseSubscription(id:string,metadata:any,key:string){const s=subs.get(id);s.paused=true;s.metadata={...s.metadata,...metadata};(this as any).pauses.push({id,key,metadata});},
+  async resumeSubscription(id:string,trialEnd:number|null,key:string){const s=subs.get(id);s.paused=false;s.metadata={...s.metadata,paused_at:'',paused_remaining_seconds:''};
+   if(trialEnd){s.status='trialing';s.currentPeriodEnd=trialEnd;}else s.currentPeriodEnd=Math.floor(Date.now()/1000)+30*86400;(this as any).pauses.push({id,key,trialEnd,resumed:true});},
   async portal(customer:string,returnUrl:string){return 'https://billing.stripe.test/'+customer+'?return='+encodeURIComponent(returnUrl);},
   verifyEvent(raw:Buffer,signature:string){if(signature!=='ok')throw new Error('firma');const e=JSON.parse(raw.toString());return {id:e.id,type:e.type,object:e.data.object};},
   /** Il cliente paga: Stripe crea l'abbonamento con i prezzi del pagamento. */
@@ -104,7 +108,7 @@ test('Pagamento: registrazione, pagamento, attivazione automatica con la stessa 
   let ev=await events(h);assert.equal(ev.length,1);assert.equal(ev[0].deliveries,1);
   const s1=ev[0].payload.subscription;assert.equal(ev[0].payload.reason,'checkout_completed');
   assert.deepEqual({...s1,customerId:undefined,currentPeriodEnd:undefined},{appId:'menu-ai',localTenantId:row.local_tenant_id,customerId:undefined,version:1,source:'stripe',plan:'pro',cycle:'month',
-   addons:['design-pro'],status:'active',access:true,currentPeriodEnd:undefined,cancelAtPeriodEnd:false,bundle:null,lastPayment:{amount:6399,currency:'eur',at:new Date(1797000000*1000).toISOString()}});
+   addons:['design-pro'],status:'active',access:true,currentPeriodEnd:undefined,cancelAtPeriodEnd:false,pause:null,bundle:null,lastPayment:{amount:6399,currency:'eur',at:new Date(1797000000*1000).toISOString()}});
   assert.equal((await h.store.query('SELECT url FROM webhook_endpoints WHERE billing_source_id=$1',[src.id]))[0].url,origin+'/api/connect/events');
   // stesso evento due volte, o il ritorno dalla pagina di pagamento: nessun doppione
   assert.equal((await stripeEvent('evt_1','checkout.session.completed',{mode:'subscription',subscription:sub})).body.duplicate,true);
@@ -235,5 +239,70 @@ test('Kit @eulab/connect: catalogo di vendita, client dei pagamenti ed evento fi
   assert.equal(parseBillingEvent(hook.secret,body+' ',headers),null);
   assert.equal(parseBillingEvent('altro',body,headers),null);
   assert.equal(parseBillingEvent(hook.secret,body,new Headers(headers))?.id,'e1');
+ }finally{await h.close();}
+});
+
+test('Pausa e accesso solo per pagare: servizio spento, giorni conservati e restituiti; il titolare entra solo per pagare',async()=>{
+ const {Authorization}=await import('../apps/api/src/authorization.js');
+ const h=await harness();try{
+  const {stripe,src,call,stripeEvent}=await setup(h);
+  await h.request('/v1/applications/menu-ai/billing/settings','PUT',{enabled:true});
+  await call('/v1/billing/webhook','PUT',{url:origin+'/api/connect/events'});
+  const signup=await call('/v1/app-onboarding/requests','POST',{schemaVersion:1,appId:'menu-ai',sourceId:src.id,kind:'activation',companyName:'Bar Pausa',
+   applicant:{email:'titolare@pausa.test',firstName:'Paola',lastName:'Pausa'},initialPassword:'Pausa-Password-42!'},{'Idempotency-Key':'signup-p'});
+  await call('/v1/billing/checkout','POST',{activationRequestId:signup.body.requestId,plan:'pro',cycle:'month',addons:[],successUrl:origin+'/ok',cancelUrl:origin+'/no'},{'Idempotency-Key':'pay-p'});
+  const sub=stripe.pay([...stripe.sessions.values()][0].id);
+  const end=Math.floor(Date.now()/1000)+20*86400;stripe.subs.get(sub).currentPeriodEnd=end;
+  assert.equal((await stripeEvent('evt_p1','checkout.session.completed',{mode:'subscription',subscription:sub})).status,200);
+  const [row]=await h.store.query('SELECT * FROM billing_subscriptions');const tenant=row.local_tenant_id;
+  const login=()=>h.injectRequest('/v1/app-onboarding/login-context','POST',{schemaVersion:1,sourceId:src.id,appId:'menu-ai',email:'titolare@pausa.test'},{'Content-Type':'application/json',Authorization:'Bearer '+src.secret,'X-Connect-Source':src.id});
+  const before=await login();assert.equal(before.status,201,JSON.stringify(before.body));assert.ok(before.body.context.user.permissions.length>0);
+  const subject=before.body.context.user.subject,installationId=before.body.context.binding.installationId;
+  const policy=new Authorization({query:(q:string,v:any[])=>h.store.query(q,v)} as any);
+  const access=()=>policy.access({subject,installationId,admin:false} as any,installationId);
+  // in pausa: chiave obbligatoria; poi stato «paused», accesso chiuso, giorni da parte, licenza sospesa dai pagamenti
+  assert.equal((await call('/v1/billing/pause','POST',{localTenantId:tenant})).status,400);
+  const p=await call('/v1/billing/pause','POST',{localTenantId:tenant},{'Idempotency-Key':'pause-1'});
+  assert.equal(p.status,200,JSON.stringify(p.body));
+  assert.equal(p.body.status,'paused');assert.equal(p.body.access,false);assert.equal(p.body.pause.remainingDays,20);
+  assert.equal((await call('/v1/billing/pause','POST',{localTenantId:tenant},{'Idempotency-Key':'pause-1'})).body.version,p.body.version);
+  assert.equal(stripe.pauses.length,1);assert.equal(stripe.pauses[0].metadata.paused_remaining_seconds,String(end-Number(stripe.pauses[0].metadata.paused_at)));
+  let ev=await events(h);assert.equal(ev.at(-1).payload.reason,'paused');assert.equal(ev.at(-1).payload.subscription.pause.remainingDays,20);
+  const lic=async()=>(await h.store.query('SELECT state,suspended_by FROM licenses WHERE customer_id=$1',[row.customer_id]))[0];
+  assert.deepEqual(await lic(),{state:'suspended',suspended_by:'billing'});
+  // il titolare entra lo stesso, ma senza funzioni: solo per pagare o riprendere
+  const only=await login();assert.equal(only.status,201,JSON.stringify(only.body));assert.deepEqual(only.body.context.user.permissions,[]);
+  let a=await access();assert.equal(a.canLogin,true);assert.equal(a.reason,'billing_only');assert.deepEqual(a.functions,[]);
+  assert.equal((await policy.check({subject,installationId,admin:false} as any,installationId,'menu.edit')).allowed,false);
+  // due pause di fila o un cambio piano in pausa: no
+  assert.equal((await call('/v1/billing/change','POST',{localTenantId:tenant,plan:'base',cycle:'month',addons:[]},{'Idempotency-Key':'chg-p'})).body.code,'no_subscription');
+  assert.equal((await call('/v1/billing/checkout','POST',{localTenantId:tenant,plan:'pro',cycle:'month',addons:[],successUrl:origin+'/ok',cancelUrl:origin+'/no'},{'Idempotency-Key':'pay-p2'})).body.code,'subscription_paused','in pausa si riprende, non si apre un secondo abbonamento');
+  // ripresa: i 20 giorni tornano senza addebito (trial fino alla nuova scadenza), accesso e funzioni di nuovo aperti
+  const r=await call('/v1/billing/resume','POST',{localTenantId:tenant},{'Idempotency-Key':'resume-1'});
+  assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.access,true);assert.equal(r.body.status,'trialing');assert.equal(r.body.pause,null);
+  const back=stripe.pauses.at(-1);assert.equal(back.resumed,true);assert.ok(Math.abs(back.trialEnd-(Math.floor(Date.now()/1000)+20*86400))<120,'giorni restituiti');
+  ev=await events(h);assert.equal(ev.at(-1).payload.reason,'resumed');
+  assert.deepEqual(await lic(),{state:'active',suspended_by:null});
+  assert.ok((await login()).body.context.user.permissions.length>0);
+  assert.equal((await call('/v1/billing/resume','POST',{localTenantId:tenant},{'Idempotency-Key':'resume-2'})).body.code,'not_paused');
+  // con un rinnovo da pagare o una disdetta in corso la pausa non si può
+  stripe.subs.get(sub).status='past_due';await stripeEvent('evt_p2','invoice.payment_failed',{subscription:sub});
+  assert.equal((await call('/v1/billing/pause','POST',{localTenantId:tenant},{'Idempotency-Key':'pause-2'})).body.code,'not_pausable');
+  Object.assign(stripe.subs.get(sub),{status:'active',cancelAtPeriodEnd:true});await stripeEvent('evt_p3','customer.subscription.updated',{id:sub});
+  assert.equal((await call('/v1/billing/pause','POST',{localTenantId:tenant},{'Idempotency-Key':'pause-3'})).body.code,'not_pausable');
+  // disdetto: il titolare entra solo per pagare; una persona della squadra no
+  stripe.subs.get(sub).status='canceled';await stripeEvent('evt_p4','customer.subscription.deleted',{id:sub});
+  assert.equal((await login()).status,201);
+  await h.store.query("UPDATE app_local_users SET role='manager' WHERE subject=$1",[subject]);
+  assert.equal((await login()).status,403);a=await access();assert.equal(a.canLogin,false);
+  await h.store.query("UPDATE app_local_users SET role='owner' WHERE subject=$1",[subject]);
+  // sospeso da un amministratore: nessuno entra, e un pagamento non riapre
+  assert.equal((await call('/v1/billing/checkout','POST',{localTenantId:tenant,plan:'pro',cycle:'month',addons:[],successUrl:origin+'/ok',cancelUrl:origin+'/no'},{'Idempotency-Key':'pay-p6'})).status,201,'disdetto: si riparte con un pagamento nuovo');
+  const admin=await h.request('/v1/licenses','PUT',{customerId:row.customer_id,appId:'menu-ai',state:'suspended',expiresAt:null,features:[],reason:'Prova sospensione'});
+  assert.ok(admin.status<300,JSON.stringify(admin.body));
+  assert.equal((await lic()).suspended_by,'admin');assert.equal((await login()).status,403);assert.equal((await access()).canLogin,false);
+  stripe.pay([...stripe.sessions.values()].at(-1).id);
+  await stripeEvent('evt_p5','checkout.session.completed',{mode:'subscription',subscription:'sub_'+[...stripe.sessions.values()].at(-1).id});
+  assert.deepEqual(await lic(),{state:'suspended',suspended_by:'admin'},'la sospensione dell\'amministratore resta anche dopo un pagamento');
  }finally{await h.close();}
 });

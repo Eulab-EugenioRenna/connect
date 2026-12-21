@@ -108,7 +108,7 @@ if(!(await purgeInstallationWhatsApp(tx,id))){await audit(tx,req.principal.subje
  @Put('licenses') @ApiInput(adminLicenseSchema) async license(@Body() body:unknown,@Req() req:RequestContext) {
    const b=parse(adminLicenseSchema,body);
    const result=await this.db.transaction(async db=>{
-     await db.query('INSERT INTO licenses VALUES($1,$2,$3,$4) ON CONFLICT(customer_id,app_id) DO UPDATE SET state=$3,expires_at=$4',[b.customerId,b.appId,b.state,b.expiresAt]);
+     await db.query("INSERT INTO licenses(customer_id,app_id,state,expires_at,suspended_by) VALUES($1,$2,$3,$4,CASE WHEN $3='active' THEN NULL ELSE 'admin' END) ON CONFLICT(customer_id,app_id) DO UPDATE SET state=$3,expires_at=$4,suspended_by=CASE WHEN $3='active' THEN NULL ELSE 'admin' END",[b.customerId,b.appId,b.state,b.expiresAt]);
      await db.query('UPDATE entitlements SET purchased=false,enabled=false WHERE customer_id=$1 AND app_id=$2',[b.customerId,b.appId]);
      for(const f of b.features) {if(f.enabled&&!f.purchased)throw new BadRequestException('Acquisto necessario');await db.query('INSERT INTO entitlements VALUES($1,$2,$3,$4,$5) ON CONFLICT(customer_id,app_id,feature_key) DO UPDATE SET purchased=$4,enabled=$5',[b.customerId,b.appId,f.key,f.purchased,f.enabled]);}
      await audit(db,req.principal.subject!,'license.update',`${b.customerId}/${b.appId}`,b);return {saved:true};

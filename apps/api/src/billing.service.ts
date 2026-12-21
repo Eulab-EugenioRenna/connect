@@ -22,6 +22,7 @@ export const checkoutSchema=z.union([
 export const changeSchema=z.object({localTenantId:z.string().min(1).max(200),...base}).strict();
 export const portalSchema=z.object({localTenantId:z.string().min(1).max(200),returnUrl:url}).strict();
 export const confirmSchema=z.object({checkoutId:z.string().regex(/^co_[a-f0-9]{24}$/)}).strict();
+export const pauseSchema=z.object({localTenantId:z.string().min(1).max(200)}).strict();
 export const webhookEndpointSchema=z.object({url:url}).strict();
 
 /** JSON con chiavi ordinate: jsonb di PostgreSQL non conserva l'ordine delle chiavi. */
@@ -30,7 +31,7 @@ const ACCESS=new Set(['trialing','active','past_due']);
 const fail=(status:number,code:string,message:string)=>new HttpException({statusCode:status,code,message},status);
 
 type Source={id:string;appId:string;origins:string[]};
-type Sub={id:string;app_id:string;source_id:string;checkout_id:string|null;customer_id:string|null;local_tenant_id:string|null;installation_id:string|null;stripe_customer_id:string|null;stripe_subscription_id:string;status:string;access:boolean;plan:string|null;cycle:string|null;addons:string[];current_period_end:Date|null;cancel_at_period_end:boolean;last_payment:any;version:number;activation_state:string;activation_error:string|null};
+type Sub={id:string;app_id:string;source_id:string;checkout_id:string|null;customer_id:string|null;local_tenant_id:string|null;installation_id:string|null;stripe_customer_id:string|null;stripe_subscription_id:string;status:string;access:boolean;plan:string|null;cycle:string|null;addons:string[];current_period_end:Date|null;cancel_at_period_end:boolean;pause:{since:string;remainingDays:number}|null;last_payment:any;version:number;activation_state:string;activation_error:string|null};
 
 @Injectable()
 export class BillingService {
@@ -85,8 +86,10 @@ export class BillingService {
    activation=r.id;email=r.email;
   }else{
    customerId=await this.tenant(source,b.localTenantId);
-   const [live]=await this.db.query('SELECT access,stripe_customer_id FROM billing_subscriptions WHERE customer_id=$1 AND app_id=$2 ORDER BY updated_at DESC LIMIT 1',[customerId,source.appId]);
+   const [live]=await this.db.query('SELECT access,status,stripe_customer_id FROM billing_subscriptions WHERE customer_id=$1 AND app_id=$2 ORDER BY updated_at DESC LIMIT 1',[customerId,source.appId]);
    if(live?.access)throw fail(409,'already_subscribed','Abbonamento già attivo: usa change');
+   // In pausa c'è già un abbonamento con i giorni da parte: si riprende (§ 4.6), non se ne apre un secondo.
+   if(live?.status==='paused')throw fail(409,'subscription_paused','Abbonamento in pausa: usa resume');
    stripeCustomer=live?.stripe_customer_id||undefined;
   }
   const id=seen?.id||'co_'+randomBytes(12).toString('hex');
@@ -154,6 +157,46 @@ export class BillingService {
   }
   const after=await this.sync(sub.stripe_subscription_id,'plan_changed');
   const response={...this.view(after||sub),...(actionUrl?{actionUrl}:{})};
+  await this.db.query('UPDATE billing_requests SET response=$3 WHERE source_id=$1 AND idempotency_key=$2',[source.id,key,JSON.stringify(response)]);
+  return response;
+ }
+
+ /**
+  * Pausa e ripresa (§ 4.6, decisione di Eugenio del 21/12/2026): in pausa il servizio è spento ovunque (access false) e i giorni
+  * già pagati restano da parte; alla ripresa tornano tutti, senza addebito, e i rinnovi ripartono dalla nuova scadenza.
+  */
+ async pause(req:any,body:unknown,key:string|undefined){return this.pauseOrResume(req,body,key,'pause');}
+ async resume(req:any,body:unknown,key:string|undefined){return this.pauseOrResume(req,body,key,'resume');}
+ private async pauseOrResume(req:any,body:unknown,key:string|undefined,kind:'pause'|'resume'){
+  const source=await this.source(req);
+  if(!key||key.length>200)throw new BadRequestException('Idempotency-Key richiesta');
+  const p=pauseSchema.safeParse(body);if(!p.success)throw new BadRequestException(p.error.issues.map(i=>`${i.path.join('.')} ${i.message}`).join('; '));
+  const b=p.data,digest=hash(kind+':'+JSON.stringify(b));
+  const [seen]=await this.db.query('SELECT request_hash,response FROM billing_requests WHERE source_id=$1 AND idempotency_key=$2',[source.id,key]);
+  if(seen&&seen.request_hash!==digest)throw fail(409,'idempotency_conflict','Stessa Idempotency-Key con un corpo diverso');
+  if(seen?.response)return seen.response;
+  const customerId=await this.tenant(source,b.localTenantId);
+  const [sub]=await this.db.query<Sub>('SELECT * FROM billing_subscriptions WHERE customer_id=$1 AND app_id=$2 ORDER BY (status NOT IN (\'canceled\',\'incomplete_expired\')) DESC,updated_at DESC LIMIT 1',[customerId,source.appId]);
+  if(!sub||['canceled','incomplete_expired'].includes(sub.status))throw fail(404,'no_subscription','Nessun abbonamento da mettere in pausa o riprendere');
+  if(!seen)await this.db.query('INSERT INTO billing_requests(source_id,idempotency_key,kind,request_hash) VALUES($1,$2,$3,$4)',[source.id,key,kind,digest]);
+  const now=Math.floor(Date.now()/1000);
+  if(kind==='pause'){
+   if(sub.status!=='paused'){
+    // Solo un abbonamento in regola: chi ha un rinnovo da pagare paga prima; chi ha già disdetto lascia scadere.
+    if(!['active','trialing'].includes(sub.status)||!sub.access)throw fail(409,'not_pausable','Si mette in pausa solo un abbonamento attivo e pagato');
+    if(sub.cancel_at_period_end)throw fail(409,'not_pausable','Abbonamento già disdetto: annulla prima la disdetta');
+    const end=sub.current_period_end?Math.floor(new Date(sub.current_period_end).getTime()/1000):now;
+    await this.stripe.pauseSubscription(sub.stripe_subscription_id,{paused_at:String(now),paused_remaining_seconds:String(Math.max(0,end-now))},'pause:'+source.id+':'+key);
+   }
+  }else{
+   if(sub.status!=='paused')throw fail(409,'not_paused','Abbonamento non in pausa');
+   const remote=await this.stripe.retrieveSubscription(sub.stripe_subscription_id);
+   const remaining=Number(remote.metadata.paused_remaining_seconds||0);
+   // Meno di un'ora da restituire: il nuovo periodo parte subito (Stripe vuole una fine prova abbastanza nel futuro).
+   await this.stripe.resumeSubscription(sub.stripe_subscription_id,remaining>3600?now+remaining:null,'resume:'+source.id+':'+key);
+  }
+  const after=await this.sync(sub.stripe_subscription_id,kind==='pause'?'paused':'resumed');
+  const response=this.view(after||sub);
   await this.db.query('UPDATE billing_requests SET response=$3 WHERE source_id=$1 AND idempotency_key=$2',[source.id,key,JSON.stringify(response)]);
   return response;
  }
@@ -239,12 +282,12 @@ export class BillingService {
   let activated=false;
   if(!row.customer_id&&state.access&&checkout?.activation_request_id){row=await this.activate(row,checkout.activation_request_id,state.functions);activated=!!row.customer_id;}
   const changed=activated||row.status!==state.status||row.access!==state.access||row.plan!==state.plan||row.cycle!==state.cycle||JSON.stringify(row.addons)!==JSON.stringify(state.addons)
-   ||String(row.current_period_end?.valueOf()??'')!==String(state.currentPeriodEnd?.valueOf()??'')||row.cancel_at_period_end!==state.cancelAtPeriodEnd||canonical(row.last_payment)!==canonical(state.lastPayment);
+   ||String(row.current_period_end?.valueOf()??'')!==String(state.currentPeriodEnd?.valueOf()??'')||row.cancel_at_period_end!==state.cancelAtPeriodEnd||canonical(row.last_payment)!==canonical(state.lastPayment)||canonical(row.pause)!==canonical(state.pause);
   if(!changed)return row;
   const why=reason==='updated'?this.reasonOf(row,state):reason;
   const updated=await this.db.transaction(async tx=>{
    const r=(await tx.query<Sub>(`UPDATE billing_subscriptions SET status=$2,access=$3,plan=$4,cycle=$5,addons=$6,current_period_end=$7,cancel_at_period_end=$8,last_payment=$9,
-    stripe_customer_id=$10,version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,[row.id,state.status,state.access,state.plan,state.cycle,JSON.stringify(state.addons),state.currentPeriodEnd,state.cancelAtPeriodEnd,state.lastPayment?JSON.stringify(state.lastPayment):null,remote.customer])).rows[0];
+    stripe_customer_id=$10,pause=$11,version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,[row.id,state.status,state.access,state.plan,state.cycle,JSON.stringify(state.addons),state.currentPeriodEnd,state.cancelAtPeriodEnd,state.lastPayment?JSON.stringify(state.lastPayment):null,remote.customer,state.pause?JSON.stringify(state.pause):null])).rows[0];
    if(r.customer_id){
     await this.license(tx,r.customer_id,r.app_id,state.access,state.functions);
     await this.emit(tx,r,why);
@@ -262,11 +305,17 @@ export class BillingService {
   const plan=rows.find(r=>r.kind==='plan'),addons=rows.filter(r=>r.kind==='addon').map(r=>r.code as string).sort();
   const functions=[...new Set(rows.flatMap(r=>r.functions as string[]))].sort();
   const paid=remote.lastPayment&&remote.lastPayment.status==='paid'&&remote.lastPayment.paidAt?{amount:remote.lastPayment.amount,currency:remote.lastPayment.currency,at:new Date(remote.lastPayment.paidAt*1000).toISOString()}:null;
-  return {status:remote.status,access:ACCESS.has(remote.status)&&!!plan,plan:plan?.code??null,cycle:plan?.cycle??null,addons,functions,
+  // Pausa di Connect (pause_collection): per il prodotto lo stato è «paused» e l'accesso è chiuso, anche se per Stripe resta «active».
+  const paused=remote.paused&&ACCESS.has(remote.status),status=paused?'paused':remote.status;
+  const left=Number(remote.metadata.paused_remaining_seconds||0),since=Number(remote.metadata.paused_at||0);
+  const pause=paused?{since:new Date((since||Math.floor(Date.now()/1000))*1000).toISOString(),remainingDays:Math.ceil(left/86400)}:null;
+  return {status,access:ACCESS.has(status)&&!!plan,pause,plan:plan?.code??null,cycle:plan?.cycle??null,addons,functions,
    currentPeriodEnd:remote.currentPeriodEnd?new Date(remote.currentPeriodEnd*1000):null,cancelAtPeriodEnd:remote.cancelAtPeriodEnd,lastPayment:paid};
  }
- private reasonOf(old:Sub,s:{status:string;plan:string|null;cycle:string|null;addons:string[];cancelAtPeriodEnd:boolean;access:boolean}){
+ private reasonOf(old:Sub,s:{status:string;pause?:unknown;plan:string|null;cycle:string|null;addons:string[];cancelAtPeriodEnd:boolean;access:boolean}){
   if(s.status==='canceled')return 'canceled';
+  if(s.status==='paused'&&old.status!=='paused')return 'paused';
+  if(old.status==='paused'&&s.access)return 'resumed';
   if(!old.access&&s.access&&old.version>0)return 'reactivated';
   if(s.cancelAtPeriodEnd!==old.cancel_at_period_end)return s.cancelAtPeriodEnd?'cancel_scheduled':'cancel_reverted';
   if(old.version>0&&(old.plan!==s.plan||old.cycle!==s.cycle||JSON.stringify(old.addons)!==JSON.stringify(s.addons)))return 'plan_changed';
@@ -321,7 +370,9 @@ export class BillingService {
 
  /** Licenza e funzioni comprate seguono l'abbonamento; i ruoli perdono ciò che non è più comprato (§ 5.1). */
  private async license(tx:any,customerId:string,appId:string,access:boolean,functions:string[]){
-  await tx.query('INSERT INTO licenses(customer_id,app_id,state,expires_at) VALUES($1,$2,$3,null) ON CONFLICT(customer_id,app_id) DO UPDATE SET state=$3,expires_at=null',[customerId,appId,access?'active':'suspended']);
+  // Sospesa dai pagamenti: il titolare può ancora entrare, solo per pagare o riprendere (§ 10). Una sospensione dell'admin non si tocca.
+  if(access)await tx.query("INSERT INTO licenses(customer_id,app_id,state,expires_at,suspended_by) VALUES($1,$2,'active',null,null) ON CONFLICT(customer_id,app_id) DO UPDATE SET state='active',expires_at=null,suspended_by=null WHERE licenses.suspended_by IS DISTINCT FROM 'admin'",[customerId,appId]);
+  else await tx.query("INSERT INTO licenses(customer_id,app_id,state,expires_at,suspended_by) VALUES($1,$2,'suspended',null,'billing') ON CONFLICT(customer_id,app_id) DO UPDATE SET state='suspended',expires_at=null,suspended_by=CASE WHEN licenses.suspended_by='admin' THEN 'admin' ELSE 'billing' END",[customerId,appId]);
   if(!access)return;
   await tx.query('UPDATE entitlements SET purchased=false,enabled=false WHERE customer_id=$1 AND app_id=$2',[customerId,appId]);
   for(const f of functions)await tx.query('INSERT INTO entitlements(customer_id,app_id,feature_key,purchased,enabled) VALUES($1,$2,$3,true,true) ON CONFLICT(customer_id,app_id,feature_key) DO UPDATE SET purchased=true,enabled=true',[customerId,appId,f]);
@@ -349,7 +400,7 @@ export class BillingService {
  /** L'oggetto abbonamento del contratto (§ 6). */
  view(s:Sub){
   return {appId:s.app_id,localTenantId:s.local_tenant_id,customerId:s.customer_id,version:s.version,source:'stripe',plan:s.plan,cycle:s.cycle,addons:s.addons,
-   status:s.status,access:s.access,currentPeriodEnd:s.current_period_end?new Date(s.current_period_end).toISOString():null,cancelAtPeriodEnd:s.cancel_at_period_end,bundle:null,lastPayment:s.last_payment||null};
+   status:s.status,access:s.access,currentPeriodEnd:s.current_period_end?new Date(s.current_period_end).toISOString():null,cancelAtPeriodEnd:s.cancel_at_period_end,pause:s.pause||null,bundle:null,lastPayment:s.last_payment||null};
  }
 
  async byId(appId:string,id:string){
