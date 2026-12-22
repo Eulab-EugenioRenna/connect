@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {harness} from './harness.mjs';
 
-test('WhatsApp della persona: una connessione sola, usata da più app EULAB', async()=>{
+test('WhatsApp della persona: una connessione, usata da più app EULAB', async()=>{
  const h=await harness();try{
  const q=(sql:string,args:unknown[]=[])=>h.store.query(sql,args);
  const me=randomUUID(),customer=randomUUID(),alora=randomUUID(),agenda=randomUUID(),other=randomUUID();
@@ -31,7 +31,6 @@ test('WhatsApp della persona: una connessione sola, usata da più app EULAB', as
  assert.equal(created.status,201,JSON.stringify(created.body));
  const sessionId=created.body.id;
  assert.equal((await q('SELECT owner_subject,installation_id FROM wa_sessions WHERE id=$1',[sessionId]))[0].owner_subject,me);
- assert.equal((await h.request('/v1/me/whatsapp','POST',{installationIds:[agenda]},auth)).status,409,'un solo WhatsApp per persona');
  state=await get();
  assert.equal(state.connection.id,sessionId);assert.equal(state.connection.method,'phone');
  assert.deepEqual(state.apps.map((a:any)=>[a.appName,a.using]),[['ALORA',true],['Agenda',false]]);
@@ -72,5 +71,64 @@ test('WhatsApp della persona: una connessione sola, usata da più app EULAB', as
  assert.equal((await q("SELECT state FROM wa_sessions WHERE id=$1",[sessionId]))[0].state,'disconnecting');
  const actions=(await q("SELECT action FROM audit WHERE target=$1 ORDER BY id",[sessionId])).map((r:any)=>r.action);
  assert.deepEqual(actions,['whatsapp.connect','whatsapp.share','whatsapp.unshare','whatsapp.unshare','whatsapp.share','whatsapp.disconnect.request']);
+ }finally{await h.close();}
+});
+
+test('WhatsApp della persona: più numeri sull\'account, ogni app ne sceglie uno', async()=>{
+ const h=await harness();try{
+ const q=(sql:string,args:unknown[]=[])=>h.store.query(sql,args);
+ const me=randomUUID(),admin=randomUUID(),customer=randomUUID(),pc=randomUUID(),pdg=randomUUID(),menu=randomUUID();
+ h.setIdentityRequest(async()=>({body:{firstName:'Anna',lastName:'Neri',email:'anna@example.test'}}));
+ await q("INSERT INTO identities(subject,display_name) VALUES($1,'Anna Neri'),($2,'Amministratore')",[me,admin]);
+ await q("INSERT INTO customers(id,name) VALUES($1,'EULAB')",[customer]);
+ await q("INSERT INTO applications(id,name) VALUES('wm-a','Paperclip'),('wm-b','PDG'),('wm-c','Menu')");
+ await q("INSERT INTO memberships(subject,customer_id) VALUES($1,$2)",[me,customer]);
+ const install=(id:string,app:string,domain:string)=>q("INSERT INTO installations(id,customer_id,app_id,domain,base_path,fallback_url,secret_hash) VALUES($1,$2,$3,$4,'/',$4,'h')",[id,customer,app,domain]);
+ await install(pc,'wm-a','https://pc.example.test');await install(pdg,'wm-b','https://pdg.example.test');await install(menu,'wm-c','https://menu.example.test');
+ await q("INSERT INTO licenses(customer_id,app_id,state) VALUES($1,'wm-a','active'),($1,'wm-b','active'),($1,'wm-c','active')",[customer]);
+ await q("INSERT INTO local_links(installation_id,local_user_id,subject) VALUES($1,'u1',$4),($2,'u2',$4),($3,'u3',$4)",[pc,pdg,menu,me]);
+ await q("INSERT INTO runners(id,capacity) VALUES('runner-wm',5)");
+ // Paperclip è rimasta su un numero interrotto collegato da un'altra identità (l'amministratore).
+ const stale=randomUUID();
+ await q("INSERT INTO wa_sessions(id,installation_id,runner_id,state,owner_subject) VALUES($1,$2,'runner-wm','failed',$3)",[stale,pc,admin]);
+ await q("INSERT INTO wa_session_apps(session_id,installation_id,added_by) VALUES($1,$2,$3)",[stale,pc,admin]);
+ const auth={Authorization:'Bearer '+await h.token(me,[])};
+ const get=async()=>(await h.request('/v1/me/whatsapp','GET',undefined,auth)).body;
+ const app=(s:any,id:string)=>s.apps.find((a:any)=>a.installationId===id);
+
+ // Primo numero, per PDG.
+ const one=await h.request('/v1/me/whatsapp','POST',{installationIds:[pdg],phone:'+39 333 1111111'},auth);
+ assert.equal(one.status,201,JSON.stringify(one.body));
+ let s=await get();
+ assert.equal(app(s,pc).otherInterrupted,true);assert.equal(app(s,pc).otherConnection,false,'un numero interrotto di altri si può sostituire');
+ // Paperclip prende il numero già attivo: lascia quello interrotto dell'altra identità.
+ assert.equal((await h.request(`/v1/me/whatsapp/${one.body.id}/apps/${pc}`,'POST',undefined,auth)).status,200);
+ assert.equal((await q('SELECT count(*)::int n FROM wa_session_apps WHERE session_id=$1',[stale]))[0].n,0);
+ s=await get();assert.equal(app(s,pc).connectionId,one.body.id);assert.equal(app(s,pdg).connectionId,one.body.id);
+ // Dall'app: elenca solo i numeri di chi chiama, e non si può usare il numero di un altro.
+ const listed=await h.request(`/v1/installations/${menu}/whatsapp/my-connections`,'GET');
+ assert.equal(listed.status,200);assert.deepEqual(listed.body,[],'l\'amministratore tecnico non ha numeri suoi');
+ assert.equal((await h.request(`/v1/installations/${menu}/whatsapp/sessions`,'POST',{useConnection:one.body.id})).status,404,'numero di un\'altra persona');
+
+ // Secondo numero: Paperclip ci si sposta, PDG resta sul primo.
+ const two=await h.request('/v1/me/whatsapp','POST',{installationIds:[pc],phone:'+39 333 2222222'},auth);
+ assert.equal(two.status,201,JSON.stringify(two.body));
+ s=await get();
+ assert.equal(s.connections.length,2);
+ assert.equal(app(s,pc).connectionId,two.body.id);assert.equal(app(s,pdg).connectionId,one.body.id);assert.equal(app(s,menu).connectionId,null);
+ // Menu usa il secondo numero (dal profilo); poi passa al primo senza ricollegare il telefono.
+ assert.equal((await h.request(`/v1/me/whatsapp/${two.body.id}/apps/${menu}`,'POST',undefined,auth)).status,200);
+ s=await get();assert.equal(app(s,menu).connectionId,two.body.id);
+ assert.equal((await h.request(`/v1/me/whatsapp/${one.body.id}/apps/${menu}`,'POST',undefined,auth)).status,200);
+ s=await get();assert.equal(app(s,menu).connectionId,one.body.id);
+ assert.equal((await h.request(`/v1/me/whatsapp/${two.body.id}/apps/${menu}`,'POST',undefined,auth)).status,200);
+ // Il numero di un'altra persona non si può scegliere.
+ assert.equal((await h.request(`/v1/me/whatsapp/${stale}/apps/${menu}`,'POST',undefined,auth)).status,404);
+ // Togliere un'app da un numero; scollegare un numero lascia l'altro.
+ assert.equal((await h.request(`/v1/me/whatsapp/${two.body.id}/apps/${menu}`,'DELETE',undefined,auth)).status,200);
+ assert.equal((await h.request(`/v1/me/whatsapp/${two.body.id}/disconnect`,'POST',undefined,auth)).status,200);
+ assert.equal((await q("SELECT state FROM wa_sessions WHERE id=$1",[one.body.id]))[0].state,'queued');
+ // Le chiamate di prima con più numeri chiedono quale.
+ assert.equal((await h.request('/v1/me/whatsapp/apps/'+menu,'POST',undefined,auth)).status,409);
  }finally{await h.close();}
 });

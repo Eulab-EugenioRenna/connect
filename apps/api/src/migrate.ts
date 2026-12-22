@@ -96,6 +96,10 @@ try {
       await db.query(await readFile('infra/postgres/022-billing-pausa.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('022')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='023'")).rowCount) {
+      await db.query(await readFile('infra/postgres/023-whatsapp-piu-numeri.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('023')");
+    }
   });
-  console.log('Migrazioni 001–022 verificate');
+  console.log('Migrazioni 001–023 verificate');
 } finally { await database.onModuleDestroy(); }

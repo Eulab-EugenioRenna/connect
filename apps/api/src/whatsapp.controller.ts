@@ -12,7 +12,9 @@ import { Authorization } from './authorization.js';
 import { parse, uuid, messageSchema } from './validation.js';
 import { seal,secret } from './security.js';
 /** Optional: the number to link with a code typed on the phone instead of scanning a QR. International form, e.g. +39 333 1234567. */
-const connectSchema=z.object({phone:z.string().trim().regex(/^\+?[\d\s().-]{8,24}$/).refine(v=>{const d=v.replace(/\D/g,'');return d.length>=8&&d.length<=15&&!d.startsWith('0');},'Numero in formato internazionale').optional()}).strict();
+/** Optional useConnection: one of the person's numbers already linked (see GET my-connections) instead of linking a new one. */
+const connectSchema=z.object({phone:z.string().trim().regex(/^\+?[\d\s().-]{8,24}$/).refine(v=>{const d=v.replace(/\D/g,'');return d.length>=8&&d.length<=15&&!d.startsWith('0');},'Numero in formato internazionale').optional(),
+ useConnection:uuid.optional()}).strict();
 @Controller('v1/installations/:installationId/whatsapp') @ApiTags('WhatsApp') @ApiBearerAuth()
 export class WhatsAppController {
  constructor(private readonly wa:WhatsAppService,private readonly db:Database,private readonly policy:Authorization) {}
@@ -23,7 +25,14 @@ export class WhatsAppController {
  @Post('sessions') @ApiInput(connectSchema) async connect(@Param('installationId') i:string,@Req() req:RequestContext,@Body() body:unknown){
    await this.access(req,i,'whatsapp.manage');
    const input=parse(connectSchema,body??{});
+   // Un numero già collegato della persona: l'app lo usa subito, senza ricollegare il telefono.
+   if(input.useConnection){if(!req.principal.subject)throw new ForbiddenException('Identità personale richiesta');return this.wa.assign(input.useConnection,i,req.principal.subject);}
    return this.wa.start(i,req.principal,input.phone?input.phone.replace(/\D/g,''):null);
+ }
+ /** I numeri WhatsApp già collegati dalla persona che chiama, e quale usa questa app: per sceglierne uno invece di collegarne un altro. */
+ @Get('my-connections') async myConnections(@Param('installationId') i:string,@Req() req:RequestContext){
+   await this.access(req,i,'whatsapp.read');if(!req.principal.subject)throw new ForbiddenException('Identità personale richiesta');
+   return (await this.wa.personal(req.principal.subject)).map((s:any)=>({id:s.id,number:s.number?String(s.number).replace(/@c\.us$/,''):null,state:s.state,usedHere:(s.apps||[]).includes(i),apps:(s.apps||[]).length}));
  }
  @Post('sessions/:id/reconnect') async reconnect(@Param('installationId') i:string,@Param('id') id:string,@Req() req:RequestContext) {
    await this.access(req,i,'whatsapp.manage');parse(uuid,id);await this.wa.session(i,id);
