@@ -73,3 +73,16 @@ L’operazione di copia non esegue login e non cambia il meccanismo di autentica
 Per autorizzare l’accesso tramite Connect restano necessari licenza attiva, appartenenza abilitata e collegamento locale; le singole funzioni richiedono anche abilitazioni e ruoli assegnati. La copia non acquista licenze né concede funzioni. Nel contratto assistito obbligatorio di ALORA, dopo l’approvazione l’accesso avviene esclusivamente con OIDC Authorization Code + PKCE; la schermata di migrazione non offre un login locale alternativo.
 
 Per MFA con QR/codici email, dispositivi attendibili, SMTP, notifiche e il risultato strutturato del redirect SSO, vedi [Sicurezza, MFA e notifiche](SICUREZZA-MFA-NOTIFICHE.md). Le nuove funzioni richiedono migrazione 006 e attivazione del provider sul runtime.
+
+## Cambiare l'indirizzo di un'app già approvata
+
+Admin → **App e siti** → **Cambia indirizzo** (API: `POST /v1/connect-sources/:id/address` con `{from,to,preview}`).
+
+1. Il nuovo indirizzo deve già rispondere con la matrice della stessa app (`/.well-known/eulab-connect.json`).
+2. **Controlla** mostra che cosa cambia, senza scrivere nulla.
+3. **Cambia indirizzo** sposta insieme origini, ritorno dal login (Connect e client Keycloak), matrice, installazioni, fallback ed eventi. Segreti, licenze, utenti e abbonamenti non cambiano.
+4. Pubblica subito l'app con il nuovo indirizzo (`appOrigin` dell'SDK). Fino ad allora Connect rifiuta le sue chiamate, perché i metadati dichiarati non coincidono più.
+
+L'app deve riscaricare la configurazione SSO. L'SDK di questo repository scarta da solo la copia con la vecchia origine e risponde `configuration_required`. Con `@eulab/connect` 0.16 o precedenti `signIn` lancia invece `invalid_configuration`: chiama `configuration.sync()` e riprova.
+
+Il cambio è rifiutato se il nuovo indirizzo è di un'altra app, se vi risponde un'altra app, se un'installazione è condivisa con un'altra sorgente o se c'è una pratica di attivazione in corso. Se il salvataggio fallisce, Keycloak torna com'era. Se fallisce solo la rimozione del vecchio indirizzo da Keycloak, appare un avviso: ripetere la stessa richiesta la completa. Per tornare indietro si rifà il cambio al contrario.

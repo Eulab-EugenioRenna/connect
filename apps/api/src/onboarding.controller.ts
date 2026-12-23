@@ -4,9 +4,10 @@ import {Admin,Public,RequestContext} from './auth.js';
 import {ApiInput} from './openapi.js';
 import {parse,uuid} from './validation.js';
 import {OnboardingService} from './onboarding.service.js';
+import {SourceAddressService} from './source-address.service.js';
 import {
   presenterSchema,presenterUpdateSchema,sourceConfigurationSchema,bindSourceInstallationSchema,connectSourceSchema,loginContextSchema,onboardingPlanSchema,
-  passwordRecoverySchema,onboardingRequestSchema,rejectOnboardingSchema,sourceId as sourceIdSchema,sourceLocalUserSchema,updateConnectSourceSchema
+  passwordRecoverySchema,onboardingRequestSchema,rejectOnboardingSchema,sourceAddressSchema,sourceId as sourceIdSchema,sourceLocalUserSchema,updateConnectSourceSchema
 } from './onboarding.schemas.js';
 
 /**
@@ -48,7 +49,7 @@ export class AppOnboardingController {
 /** Gestione EULAB: sorgenti di deployment, collegamenti e pratiche. */
 @Controller('v1') @ApiTags('Onboarding') @ApiBearerAuth() @Admin()
 export class OnboardingAdminController {
- constructor(private readonly onboarding:OnboardingService){}
+ constructor(private readonly onboarding:OnboardingService,private readonly addresses:SourceAddressService){}
 
  @Get('onboarding/presenters') presenters(){return this.onboarding.listPresenters();}
  @Post('onboarding/presenters') @ApiInput(presenterSchema)
@@ -66,6 +67,11 @@ export class OnboardingAdminController {
  @Put('connect-sources/:id') @ApiInput(updateConnectSourceSchema)
  updateSource(@Param('id') id:string,@Body() body:unknown,@Req() req:RequestContext){
   return this.onboarding.updateSource(parse(sourceIdSchema,id),parse(updateConnectSourceSchema,body),req.principal.subject!);
+ }
+
+ @Post('connect-sources/:id/address') @ApiInput(sourceAddressSchema)
+ changeAddress(@Param('id') id:string,@Body() body:unknown,@Req() req:RequestContext){
+  return this.addresses.change(parse(sourceIdSchema,id),parse(sourceAddressSchema,body),req.principal.subject!);
  }
 
  @Post('connect-sources/:id/installations') @ApiInput(bindSourceInstallationSchema)

@@ -13,6 +13,7 @@ import {MeController} from './me.controller.js';
 import {UserMirrorsController} from './user-mirrors.controller.js';
 import {TeamPolicy} from './team-policy.js';
 import {TeamController} from './team.controller.js';
+import {SourceAddressService} from './source-address.service.js';
 import {OnboardingService} from './onboarding.service.js';
 import {AppOnboardingController,OnboardingAdminController} from './onboarding.controller.js';
 import {GuardianController} from './guardian.controller.js';
@@ -53,7 +54,7 @@ import { WhatsAppController } from './whatsapp.controller.js';
  const status=error.code==='23505'?409:['23503','23514','22P02'].includes(error.code)?400:500;
  if(status===500)console.error('Errore interno',error.code||error.name);res.status(status).json({statusCode:status,message:status===409?'Record già presente':status===400?'Relazione o dato non valido':'Errore interno'});}
 }
-@Module({controllers:[BillingOverviewController,BillingAdminController,BillingController,AutomationController,WhatsAppOperationsController,WhatsAppRealtimeController,WhatsAppBotController,NotificationsController,AccountSecurityController,MeWhatsAppController,MeController,UserMirrorsController,TeamController,GuardianController,SessionsController,FunctionsController,WordPressController,SsoController,HealthController,IdentitiesController,AdminController,ConnectorsController,WhatsAppController,AppOnboardingController,OnboardingAdminController],providers:[SiteIconService,MeController,StripeGateway,BillingCatalogService,BillingService,AutomationService,WebhookRegistrationService,TeamPolicy,WhatsAppRealtimeService,WhatsAppBotService,MailService,SessionsService,CatalogSourceService,CatalogReader,Database,IdentitiesService,Authorization,CatalogService,WhatsAppService,OnboardingService,{provide:APP_GUARD,useClass:AuthGuard},{provide:APP_FILTER,useClass:Errors}]}) export class AppModule {}
+@Module({controllers:[BillingOverviewController,BillingAdminController,BillingController,AutomationController,WhatsAppOperationsController,WhatsAppRealtimeController,WhatsAppBotController,NotificationsController,AccountSecurityController,MeWhatsAppController,MeController,UserMirrorsController,TeamController,GuardianController,SessionsController,FunctionsController,WordPressController,SsoController,HealthController,IdentitiesController,AdminController,ConnectorsController,WhatsAppController,AppOnboardingController,OnboardingAdminController],providers:[SourceAddressService,SiteIconService,MeController,StripeGateway,BillingCatalogService,BillingService,AutomationService,WebhookRegistrationService,TeamPolicy,WhatsAppRealtimeService,WhatsAppBotService,MailService,SessionsService,CatalogSourceService,CatalogReader,Database,IdentitiesService,Authorization,CatalogService,WhatsAppService,OnboardingService,{provide:APP_GUARD,useClass:AuthGuard},{provide:APP_FILTER,useClass:Errors}]}) export class AppModule {}
 export async function configureApp(app:any){
 // Express defaults would reject supported media payloads; explicit bounded parser.
 const express=await import('express');

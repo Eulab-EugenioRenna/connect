@@ -179,6 +179,14 @@ test('Application: presentation without OIDC, waiting practice, approved encrypt
  }finally{await f.close();}
 });
 
+test('Application: after an address change the stored configuration of the old origin is requested again',async()=>{
+ const f=await fixture();try{
+  const base={...f.config,issuer:undefined,clientId:undefined,redirectUri:undefined};
+  assert.equal((await new ConnectApplication(base).configuration.sync()).status,'ready');
+  const origin='http://localhost:4321',moved=new ConnectApplication({...base,appOrigin:origin});
+  assert.equal((await moved.auth.signIn({email:'person@example.test'},{origin,cookies:{}})).status,'configuration_required');
+ }finally{await f.close();}
+});
 
 test('Application team.createUser derives approved context, sends both credentials once and preserves sessions on business/uncertain errors',async()=>{
  const f=await fixture();try{

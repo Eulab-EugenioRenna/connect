@@ -87,7 +87,8 @@ export class ConnectApplication {
   }catch{fail('invalid_configuration');}
  }
  private async loadSettings(){
-  if(!this.settings){const stored=await this.transaction('configuration',tx=>this.read<ApprovedApplicationConfiguration>(tx,'configuration'));if(stored){this.validateConfiguration(stored);this.settings=stored;}}
+  if(!this.settings){const stored=await this.transaction('configuration',tx=>this.read<ApprovedApplicationConfiguration>(tx,'configuration'));// Dopo un cambio di indirizzo la copia salvata punta ancora al vecchio: va richiesta di nuovo a Connect.
+   if(stored&&new URL(stored.redirectUri).origin===this.config.appOrigin){this.validateConfiguration(stored);this.settings=stored;}}
   return this.settings;
  }
  private async oidc(){const settings=await this.loadSettings();if(!settings)fail('invalid_configuration');return settings;}

@@ -66,6 +66,9 @@ export const updateConnectSourceSchema=z.object({
  rotateSecret:z.boolean().default(false)
 }).strict();
 
+/** Cambio di indirizzo di un'app già approvata; con preview controlla senza scrivere. */
+export const sourceAddressSchema=z.object({from:origin,to:origin,preview:z.boolean().default(false)}).strict();
+
 export const bindSourceInstallationSchema=z.object({installationId:uuid}).strict();
 
 export const sourceLocalUserSchema=z.object({
