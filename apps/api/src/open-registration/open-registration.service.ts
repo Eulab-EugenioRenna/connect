@@ -1,0 +1,236 @@
+import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { Database, audit } from '../database.js';
+import { IdentitiesService } from '../identities.service.js';
+import { hash, seal, secret, unseal } from '../security.js';
+import { parse, uuid, key } from '../validation.js';
+import { codeHash, newCode, opaqueId, phoneHash, sameHash } from './crypto.js';
+import { ensureGuestRole, syncGuestPermissions } from './guest-role.js';
+import { maskPhone, normalizePhone } from './phone.js';
+import { PHONE_VERIFIER, type PhoneVerifier, createPhoneVerifier } from './verifier.js';
+
+export const CODE_TTL_MS = 10 * 60_000;
+export const MAX_ATTEMPTS = 5;
+export const DEVICE_TTL_MS = 180 * 86_400_000;
+
+/**
+ * Punto di aggancio per i limiti del figlio B (per numero, IP, app, giorno, prefissi a pagamento, registro eventi).
+ * Il nucleo lo chiama prima di creare la sfida e dopo l'invio; senza implementazione non fa nulla.
+ */
+export interface OpenRegistrationGuard {
+  beforeStart?(ctx: { appId: string; installationId: string; e164: string; ip?: string }): Promise<void>;
+  afterSend?(ctx: { appId: string; installationId: string; e164: string; channel: string; costCents?: number }): Promise<void>;
+}
+export const OPEN_REGISTRATION_GUARD = 'EULAB_OPEN_REGISTRATION_GUARD';
+
+export const startSchema = z.object({ appId: key, installationId: uuid, name: z.string().trim().min(1).max(80).refine(v => !/[\u0000-\u001f\u007f]/.test(v), 'Nome non valido'), phone: z.string().min(5).max(40) }).strict();
+export const verifySchema = z.object({ challengeId: uuid, code: z.string().regex(/^\d{6}$/) }).strict();
+export const resumeSchema = z.object({ deviceToken: z.string().min(20).max(200) }).strict();
+export const configSchema = z.object({ enabled: z.boolean(), functions: z.array(key).max(200), dailyCap: z.number().int().min(0).max(100000) }).strict();
+export const blockSchema = z.object({ blocked: z.boolean() }).strict();
+
+const INVALID = 'Codice non valido o scaduto';
+const INACTIVE = 'Registrazione aperta non attiva per questa app';
+
+@Injectable()
+export class OpenRegistrationService {
+  verifier: PhoneVerifier | null;
+  guard: OpenRegistrationGuard | null;
+  constructor(
+    private readonly db: Database,
+    private readonly identities: IdentitiesService,
+    @Optional() @Inject(PHONE_VERIFIER) verifier?: PhoneVerifier | null,
+    @Optional() @Inject(OPEN_REGISTRATION_GUARD) guard?: OpenRegistrationGuard | null,
+  ) { this.verifier = verifier === undefined ? createPhoneVerifier() : verifier; this.guard = guard ?? null; }
+
+  private async target(appId: string, installationId: string) {
+    const [row] = await this.db.query(
+      `SELECT i.id,i.app_id,i.customer_id,i.domain,i.enabled,a.open_registration,a.open_registration_functions AS functions,l.state AS license_state,l.expires_at
+       FROM installations i JOIN applications a ON a.id=i.app_id LEFT JOIN licenses l ON l.customer_id=i.customer_id AND l.app_id=i.app_id WHERE i.id=$1`, [installationId]);
+    const functions: string[] = Array.isArray(row?.functions) ? row.functions : [];
+    const ok = row && row.app_id === appId && row.enabled && row.open_registration && functions.length > 0
+      && row.license_state === 'active' && (!row.expires_at || new Date(row.expires_at) > new Date());
+    if (!ok) throw new ForbiddenException(INACTIVE);
+    return { ...row, functions };
+  }
+
+  /** Risposta identica per numero nuovo ed esistente: parte sempre un codice e si risponde solo con la sfida. */
+  async start(body: unknown, ctx: { origin?: string; ip?: string } = {}) {
+    const b = parse(startSchema, body);
+    const e164 = normalizePhone(b.phone);
+    if (!e164) throw new BadRequestException('Numero di telefono non valido: usa il prefisso internazionale, es. +39 333 1234567');
+    if (!this.verifier) throw new ServiceUnavailableException('Registrazione aperta non configurata');
+    const target = await this.target(b.appId, b.installationId);
+    if (ctx.origin && ctx.origin !== target.domain) throw new ForbiddenException('Origine non autorizzata');
+    await this.guard?.beforeStart?.({ appId: b.appId, installationId: b.installationId, e164, ip: ctx.ip });
+    await this.db.query(`DELETE FROM open_challenges WHERE expires_at < now() - interval '1 day'`);
+    const id = randomUUID(), code = newCode();
+    await this.db.query(
+      `INSERT INTO open_challenges(id,app_id,installation_id,phone_hash,phone_cipher,display_name,code_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [id, b.appId, b.installationId, phoneHash(b.appId, e164), seal(e164), b.name, codeHash(id, code), new Date(Date.now() + CODE_TTL_MS)]);
+    try {
+      const sent = await this.verifier.send(e164, code, { appId: b.appId });
+      await this.guard?.afterSend?.({ appId: b.appId, installationId: b.installationId, e164, channel: sent.channel, costCents: sent.costCents });
+    } catch (error) {
+      await this.db.query('DELETE FROM open_challenges WHERE id=$1', [id]);
+      if (error instanceof ForbiddenException || error instanceof BadRequestException) throw error;
+      throw new ServiceUnavailableException('Invio del codice non riuscito: riprova tra poco');
+    }
+    return { challengeId: id };
+  }
+
+  async verify(body: unknown) {
+    const b = parse(verifySchema, body);
+    const outcome = await this.db.transaction(async (tx): Promise<{ error: 'invalid' | 'inactive' } | { ok: any }> => {
+      const ch = (await tx.query('SELECT * FROM open_challenges WHERE id=$1 FOR UPDATE', [b.challengeId])).rows[0];
+      if (!ch || ch.consumed_at || new Date(ch.expires_at) <= new Date() || ch.attempts >= MAX_ATTEMPTS) return { error: 'invalid' };
+      if (!sameHash(codeHash(ch.id, b.code), ch.code_hash)) {
+        await tx.query('UPDATE open_challenges SET attempts=attempts+1 WHERE id=$1', [ch.id]);
+        return { error: 'invalid' };
+      }
+      const inst = (await tx.query(
+        `SELECT i.id,i.app_id,i.customer_id,i.enabled,a.open_registration,a.open_registration_functions AS functions,l.state AS license_state,l.expires_at
+         FROM installations i JOIN applications a ON a.id=i.app_id LEFT JOIN licenses l ON l.customer_id=i.customer_id AND l.app_id=i.app_id WHERE i.id=$1`, [ch.installation_id])).rows[0];
+      const functions: string[] = Array.isArray(inst?.functions) ? inst.functions : [];
+      if (!inst || !inst.enabled || !inst.open_registration || !functions.length || inst.license_state !== 'active' || (inst.expires_at && new Date(inst.expires_at) <= new Date())) return { error: 'inactive' };
+      const e164 = unseal(ch.phone_cipher);
+      let created = false, person = (await tx.query('SELECT * FROM open_identities WHERE app_id=$1 AND phone_hash=$2 FOR UPDATE', [ch.app_id, ch.phone_hash])).rows[0];
+      if (person) {
+        const identity = (await tx.query('SELECT enabled,display_name FROM identities WHERE subject=$1', [person.subject])).rows[0];
+        if (person.blocked || !identity?.enabled) return { error: 'invalid' };
+      } else {
+        const localUserId = opaqueId(ch.app_id, e164);
+        const { subject } = await this.identities.createOpenUser({ username: localUserId, displayName: ch.display_name, appId: ch.app_id });
+        await tx.query('INSERT INTO identities(subject,display_name,enabled) VALUES($1,$2,true) ON CONFLICT(subject) DO UPDATE SET display_name=$2,enabled=true', [subject, ch.display_name]);
+        await tx.query('INSERT INTO open_identities(subject,app_id,local_user_id,phone_hash,phone_cipher) VALUES($1,$2,$3,$4,$5)', [subject, ch.app_id, localUserId, ch.phone_hash, ch.phone_cipher]);
+        person = { subject, local_user_id: localUserId };
+        created = true;
+      }
+      // Membro del cliente con il solo ruolo Ospite; il collegamento riguarda solo questa installazione.
+      await tx.query('INSERT INTO memberships(subject,customer_id,enabled) VALUES($1,$2,true) ON CONFLICT(subject,customer_id) DO NOTHING', [person.subject, inst.customer_id]);
+      const blockedByCustomer = (await tx.query(
+        `SELECT 1 FROM memberships m WHERE m.subject=$1 AND m.customer_id=$2 AND NOT m.enabled UNION ALL
+         SELECT 1 FROM app_access_revocations WHERE subject=$1 AND customer_id=$2 AND app_id=$3`, [person.subject, inst.customer_id, inst.app_id])).rows.length > 0;
+      if (blockedByCustomer) return { error: 'invalid' };
+      const role = await ensureGuestRole(tx, inst.customer_id, inst.app_id, functions);
+      await tx.query('INSERT INTO assignments(subject,customer_id,app_id,role_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING', [person.subject, inst.customer_id, inst.app_id, role]);
+      await tx.query('INSERT INTO local_links(installation_id,local_user_id,subject) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [inst.id, person.local_user_id, person.subject]);
+      await tx.query('UPDATE open_challenges SET consumed_at=now() WHERE id=$1', [ch.id]);
+      // Se la sessione non si ottiene, la transazione torna indietro e il codice resta usabile.
+      const session = await this.identities.sessionFor(person.subject);
+      const deviceToken = secret(), deviceExpires = new Date(Date.now() + DEVICE_TTL_MS);
+      await tx.query('INSERT INTO open_devices(id,token_hash,subject,app_id,installation_id,expires_at) VALUES($1,$2,$3,$4,$5,$6)', [randomUUID(), hash(deviceToken), person.subject, inst.app_id, inst.id, deviceExpires]);
+      await tx.query('UPDATE open_identities SET last_seen_at=now() WHERE subject=$1', [person.subject]);
+      await audit(tx as any, 'open-registration', created ? 'open_registration.create' : 'open_registration.signin', person.subject, { appId: inst.app_id, installationId: inst.id });
+      const display = (await tx.query('SELECT display_name FROM identities WHERE subject=$1', [person.subject])).rows[0].display_name;
+      return { ok: this.response(person.subject, display, person.local_user_id, inst.app_id, inst.id, session, { deviceToken, deviceTokenExpiresAt: deviceExpires.toISOString() }) };
+    });
+    if ('error' in outcome) { if (outcome.error === 'inactive') throw new ForbiddenException(INACTIVE); throw new BadRequestException(INVALID); }
+    return outcome.ok;
+  }
+
+  async resume(body: unknown) {
+    const b = parse(resumeSchema, body);
+    const [d] = await this.db.query(
+      `SELECT d.id,d.subject,d.app_id,d.installation_id,oi.local_user_id,oi.blocked,u.enabled,u.display_name,a.open_registration,i.enabled AS installation_enabled
+       FROM open_devices d JOIN open_identities oi ON oi.subject=d.subject JOIN identities u ON u.subject=d.subject JOIN applications a ON a.id=d.app_id JOIN installations i ON i.id=d.installation_id
+       WHERE d.token_hash=$1 AND d.revoked_at IS NULL AND d.expires_at>now()`, [hash(b.deviceToken)]);
+    if (!d || d.blocked || !d.enabled || !d.open_registration || !d.installation_enabled) throw new UnauthorizedException('Dispositivo non riconosciuto');
+    const session = await this.identities.sessionFor(d.subject);
+    await this.db.query('UPDATE open_devices SET last_used_at=now() WHERE id=$1', [d.id]);
+    await this.db.query('UPDATE open_identities SET last_seen_at=now() WHERE subject=$1', [d.subject]);
+    return this.response(d.subject, d.display_name, d.local_user_id, d.app_id, d.installation_id, session);
+  }
+
+  private response(subject: string, displayName: string, localUserId: string, appId: string, installationId: string, session: { accessToken: string; expiresIn: number }, device?: { deviceToken: string; deviceTokenExpiresAt: string }) {
+    // All'app arriva soltanto nome e identificativo opaco: mai il telefono.
+    return { subject, localUserId, displayName, appId, installationId, session: { accessToken: session.accessToken, tokenType: 'Bearer', expiresIn: session.expiresIn }, ...(device || {}) };
+  }
+
+  // ---- Amministrazione (solo EULAB Admin) ----
+
+  private async app(id: string) {
+    const [a] = await this.db.query('SELECT id,open_registration,open_registration_functions,open_registration_daily_cap FROM applications WHERE id=$1', [id]);
+    if (!a) throw new NotFoundException('App non trovata');
+    return a;
+  }
+
+  async getConfig(appId: string) {
+    parse(key, appId);
+    const a = await this.app(appId);
+    const available = await this.db.query(`SELECT p.key,p.name FROM permissions p JOIN features f ON f.app_id=p.app_id AND f.key=p.feature_key WHERE p.app_id=$1 AND p.active AND f.active ORDER BY p.name,p.key`, [appId]);
+    return { appId, enabled: a.open_registration, functions: a.open_registration_functions as string[], dailyCap: a.open_registration_daily_cap, available };
+  }
+
+  async putConfig(appId: string, body: unknown, actor: string) {
+    parse(key, appId);
+    const b = parse(configSchema, body);
+    await this.app(appId);
+    const functions = [...new Set(b.functions)];
+    if (b.enabled && !functions.length) throw new BadRequestException('Scegli almeno una funzione apribile prima di attivare la registrazione');
+    await this.db.transaction(async tx => {
+      const valid = (await tx.query(`SELECT p.key FROM permissions p JOIN features f ON f.app_id=p.app_id AND f.key=p.feature_key WHERE p.app_id=$1 AND p.active AND f.active AND p.key IN (SELECT jsonb_array_elements_text($2::jsonb))`, [appId, JSON.stringify(functions)])).rows.map(r => r.key);
+      const unknown = functions.filter(f => !valid.includes(f));
+      if (unknown.length) throw new BadRequestException('Funzioni non apribili per questa app: ' + unknown.join(', '));
+      await tx.query('UPDATE applications SET open_registration=$2,open_registration_functions=$3::jsonb,open_registration_daily_cap=$4 WHERE id=$1', [appId, b.enabled, JSON.stringify(functions), b.dailyCap]);
+      // I ruoli Ospite già creati seguono subito la nuova scelta.
+      for (const role of (await tx.query('SELECT id FROM roles WHERE app_id=$1 AND open_guest', [appId])).rows) await syncGuestPermissions(tx, role.id, appId, functions);
+      await audit(tx as any, actor, 'open_registration.config', appId, { enabled: b.enabled, functions, dailyCap: b.dailyCap });
+    });
+    return this.getConfig(appId);
+  }
+
+  async people(appId: string, query: { installationId?: string; search?: string; page?: number }) {
+    parse(key, appId);
+    await this.app(appId);
+    const q = parse(z.object({ installationId: uuid.optional(), search: z.string().max(100).default(''), page: z.coerce.number().int().min(1).max(100000).default(1) }).strict(), query);
+    const from = `FROM open_identities oi JOIN identities u ON u.subject=oi.subject JOIN local_links lk ON lk.subject=oi.subject JOIN installations i ON i.id=lk.installation_id AND i.app_id=oi.app_id JOIN customers c ON c.id=i.customer_id
+      WHERE oi.app_id=$1 AND ($2::uuid IS NULL OR i.id=$2::uuid) AND ($3='' OR position(lower($3) in lower(u.display_name))>0)`;
+    const args = [appId, q.installationId ?? null, q.search];
+    const [rows, count] = await Promise.all([
+      this.db.query(`SELECT oi.subject,oi.local_user_id AS "localUserId",u.display_name AS "displayName",oi.phone_cipher,oi.blocked,oi.created_at AS "createdAt",oi.last_seen_at AS "lastSeenAt",i.id AS "installationId",i.domain,c.id AS "customerId",c.name AS "customerName"
+        ${from} ORDER BY lower(u.display_name),oi.subject LIMIT 50 OFFSET $4`, [...args, (q.page - 1) * 50]),
+      this.db.query(`SELECT count(*)::int AS total ${from}`, args),
+    ]);
+    return { items: rows.map(({ phone_cipher, ...r }: any) => ({ ...r, phoneMasked: maskPhone(unseal(phone_cipher)) })), total: count[0].total, page: q.page };
+  }
+
+  private async person(appId: string, subject: string) {
+    parse(key, appId); parse(z.string().uuid(), subject);
+    const [p] = await this.db.query('SELECT subject,phone_hash FROM open_identities WHERE subject=$1 AND app_id=$2', [subject, appId]);
+    if (!p) throw new NotFoundException('Persona non trovata');
+    return p;
+  }
+
+  async setBlocked(appId: string, subject: string, body: unknown, actor: string) {
+    const b = parse(blockSchema, body);
+    await this.person(appId, subject);
+    await this.db.transaction(tx => audit(tx as any, actor, 'open_registration.block.requested', subject, { appId, blocked: b.blocked }));
+    // Prima il provider (chiude le sessioni), poi i dati: se fallisce il provider non resta una persona a metà.
+    const user = (await this.identities.request(`/users/${encodeURIComponent(subject)}`)).body;
+    await this.identities.request(`/users/${encodeURIComponent(subject)}`, 'PUT', { ...user, enabled: !b.blocked });
+    if (b.blocked) await this.identities.request(`/users/${encodeURIComponent(subject)}/logout`, 'POST');
+    await this.db.transaction(async tx => {
+      await tx.query('UPDATE open_identities SET blocked=$2 WHERE subject=$1', [subject, b.blocked]);
+      await tx.query('UPDATE identities SET enabled=$2 WHERE subject=$1', [subject, !b.blocked]);
+      if (b.blocked) await tx.query('UPDATE open_devices SET revoked_at=now() WHERE subject=$1 AND revoked_at IS NULL', [subject]);
+      await audit(tx as any, actor, b.blocked ? 'open_registration.block' : 'open_registration.unblock', subject, { appId });
+    });
+    return { subject, blocked: b.blocked };
+  }
+
+  /** Cancella identità e numero: dal provider, da Connect e dalle sfide pendenti. Non si torna indietro. */
+  async remove(appId: string, subject: string, actor: string) {
+    const p = await this.person(appId, subject);
+    await this.db.transaction(tx => audit(tx as any, actor, 'open_registration.delete.requested', subject, { appId }));
+    await this.identities.removeOpenUser(subject);
+    await this.db.transaction(async tx => {
+      await tx.query('DELETE FROM open_challenges WHERE app_id=$1 AND phone_hash=$2', [appId, p.phone_hash]);
+      for (const table of ['open_devices', 'notifications', 'assignments', 'app_access_revocations', 'local_links', 'app_local_users', 'memberships', 'open_identities', 'identities'])
+        await tx.query(`DELETE FROM ${table} WHERE subject=$1`, [subject]);
+      await audit(tx as any, actor, 'open_registration.delete', subject, { appId });
+    });
+    return { removed: true };
+  }
+}

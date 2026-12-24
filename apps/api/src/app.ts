@@ -31,6 +31,8 @@ import {StripeGateway} from './stripe-gateway.js';
 import {SiteIconService} from './site-icon.service.js';
 import {BillingOverviewController} from './billing-overview.controller.js';
 import {MeWhatsAppController} from './me-whatsapp.controller.js';
+import {OpenRegistrationController,OpenRegistrationAdminController} from './open-registration/open-registration.controller.js';
+import {OpenRegistrationService} from './open-registration/open-registration.service.js';
 import 'reflect-metadata';
 import { APP_GUARD, APP_FILTER } from '@nestjs/core';
 import { Module, Controller, Get, Catch, ArgumentsHost, ExceptionFilter, HttpException } from '@nestjs/common';
@@ -54,7 +56,7 @@ import { WhatsAppController } from './whatsapp.controller.js';
  const status=error.code==='23505'?409:['23503','23514','22P02'].includes(error.code)?400:500;
  if(status===500)console.error('Errore interno',error.code||error.name);res.status(status).json({statusCode:status,message:status===409?'Record già presente':status===400?'Relazione o dato non valido':'Errore interno'});}
 }
-@Module({controllers:[BillingOverviewController,BillingAdminController,BillingController,AutomationController,WhatsAppOperationsController,WhatsAppRealtimeController,WhatsAppBotController,NotificationsController,AccountSecurityController,MeWhatsAppController,MeController,UserMirrorsController,TeamController,GuardianController,SessionsController,FunctionsController,WordPressController,SsoController,HealthController,IdentitiesController,AdminController,ConnectorsController,WhatsAppController,AppOnboardingController,OnboardingAdminController],providers:[SourceAddressService,SiteIconService,MeController,StripeGateway,BillingCatalogService,BillingService,AutomationService,WebhookRegistrationService,TeamPolicy,WhatsAppRealtimeService,WhatsAppBotService,MailService,SessionsService,CatalogSourceService,CatalogReader,Database,IdentitiesService,Authorization,CatalogService,WhatsAppService,OnboardingService,{provide:APP_GUARD,useClass:AuthGuard},{provide:APP_FILTER,useClass:Errors}]}) export class AppModule {}
+@Module({controllers:[OpenRegistrationController,OpenRegistrationAdminController,BillingOverviewController,BillingAdminController,BillingController,AutomationController,WhatsAppOperationsController,WhatsAppRealtimeController,WhatsAppBotController,NotificationsController,AccountSecurityController,MeWhatsAppController,MeController,UserMirrorsController,TeamController,GuardianController,SessionsController,FunctionsController,WordPressController,SsoController,HealthController,IdentitiesController,AdminController,ConnectorsController,WhatsAppController,AppOnboardingController,OnboardingAdminController],providers:[OpenRegistrationService,SourceAddressService,SiteIconService,MeController,StripeGateway,BillingCatalogService,BillingService,AutomationService,WebhookRegistrationService,TeamPolicy,WhatsAppRealtimeService,WhatsAppBotService,MailService,SessionsService,CatalogSourceService,CatalogReader,Database,IdentitiesService,Authorization,CatalogService,WhatsAppService,OnboardingService,{provide:APP_GUARD,useClass:AuthGuard},{provide:APP_FILTER,useClass:Errors}]}) export class AppModule {}
 export async function configureApp(app:any){
 // Express defaults would reject supported media payloads; explicit bounded parser.
 const express=await import('express');

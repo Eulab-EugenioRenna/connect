@@ -1,0 +1,27 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Admin, Public, RequestContext } from '../auth.js';
+import { ApiInput } from '../openapi.js';
+import { OpenRegistrationService, blockSchema, configSchema, resumeSchema, startSchema, verifySchema } from './open-registration.service.js';
+
+/** Endpoint pubblici (nome + telefono → codice → sessione). I limiti sono del figlio B, via OpenRegistrationGuard. */
+@Controller('v1/open-registration') @ApiTags('Registrazione aperta')
+export class OpenRegistrationController {
+  constructor(private readonly service: OpenRegistrationService) {}
+  @Public() @Post('start') @HttpCode(200) @ApiInput(startSchema)
+  start(@Body() body: unknown, @Req() req: any) { return this.service.start(body, { origin: req.headers?.origin, ip: req.ip }); }
+  @Public() @Post('verify') @HttpCode(200) @ApiInput(verifySchema)
+  verify(@Body() body: unknown) { return this.service.verify(body); }
+  @Public() @Post('resume') @HttpCode(200) @ApiInput(resumeSchema)
+  resume(@Body() body: unknown) { return this.service.resume(body); }
+}
+
+@Controller('v1/applications') @ApiTags('Registrazione aperta (amministrazione)') @ApiBearerAuth() @Admin()
+export class OpenRegistrationAdminController {
+  constructor(private readonly service: OpenRegistrationService) {}
+  @Get(':id/open-registration') config(@Param('id') id: string) { return this.service.getConfig(id); }
+  @Put(':id/open-registration') @ApiInput(configSchema) save(@Param('id') id: string, @Body() body: unknown, @Req() req: RequestContext) { return this.service.putConfig(id, body, req.principal.subject!); }
+  @Get(':id/open-registration/people') people(@Param('id') id: string, @Query() query: any) { return this.service.people(id, query ?? {}); }
+  @Put(':id/open-registration/people/:subject') @ApiInput(blockSchema) block(@Param('id') id: string, @Param('subject') subject: string, @Body() body: unknown, @Req() req: RequestContext) { return this.service.setBlocked(id, subject, body, req.principal.subject!); }
+  @Delete(':id/open-registration/people/:subject') remove(@Param('id') id: string, @Param('subject') subject: string, @Req() req: RequestContext) { return this.service.remove(id, subject, req.principal.subject!); }
+}

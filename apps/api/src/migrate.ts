@@ -100,6 +100,10 @@ try {
       await db.query(await readFile('infra/postgres/023-whatsapp-piu-numeri.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('023')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='024'")).rowCount) {
+      await db.query(await readFile('infra/postgres/024-registrazione-aperta.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('024')");
+    }
   });
-  console.log('Migrazioni 001–023 verificate');
+  console.log('Migrazioni 001–024 verificate');
 } finally { await database.onModuleDestroy(); }

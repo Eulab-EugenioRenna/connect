@@ -29,7 +29,8 @@ export class IdentitiesService {
  }
  async list(){
   const users=(await this.request('/users?max=1000&briefRepresentation=false')).body as any[];
-  const result:ManagedIdentity[]=[];for(const user of users){if(!user.serviceAccountClientId&&!user.username.startsWith('service-account-'))result.push(await this.representation(user));}return result;
+  // Le identità della registrazione aperta (un'app, un telefono) non sono utenti da gestire a mano: restano fuori dall'elenco.
+  const result:ManagedIdentity[]=[];for(const user of users){if(!user.serviceAccountClientId&&!user.username.startsWith('service-account-')&&!user.attributes?.eulab_open_app)result.push(await this.representation(user));}return result;
  }
  async findUserByEmail(email:string):Promise<any|null>{
   const users=(await this.request('/users?'+new URLSearchParams({email,exact:'true',max:'2',briefRepresentation:'false'}))).body as any[];
@@ -65,6 +66,44 @@ export class IdentitiesService {
   const subject=created.location?.split('/').pop();
   if(!subject)throw new ServiceUnavailableException('Identità creata: ripeti la richiesta per completare il collegamento');
   return {subject,user:(await this.request('/users/'+encodeURIComponent(subject))).body,recovered:false};
+ }
+ /**
+  * Identità della registrazione aperta: nome opaco, nessuna email né password, nessun ruolo EULAB. L'attributo
+  * `eulab_open_app` la lega a una sola app. Ripetibile: se l'utente esiste già con lo stesso attributo lo recupera.
+  */
+ async createOpenUser(input:{username:string;displayName:string;appId:string}):Promise<{subject:string;recovered:boolean}>{
+  const payload={username:input.username,firstName:input.displayName,lastName:'',enabled:true,emailVerified:false,attributes:{eulab_open_app:[input.appId]},requiredActions:[]};
+  let subject:string|undefined,recovered=false;
+  try{subject=(await this.request('/users','POST',payload)).location?.split('/').pop();}
+  catch(error){
+   if(!(error instanceof ConflictException))throw error;
+   const existing=await this.findUserByUsername(input.username);
+   if(!existing||!Array.isArray(existing.attributes?.eulab_open_app)||!existing.attributes.eulab_open_app.includes(input.appId))throw error;
+   subject=existing.id;recovered=true;
+  }
+  if(!subject)throw new ServiceUnavailableException('Identità creata: ripeti la richiesta per completare il collegamento');
+  // Difesa in profondità: un'identità aperta non deve mai avere ruoli EULAB, qualunque cosa assegni il realm per default.
+  const privileged=(await this.roles(subject)).filter(r=>['eulab-admin','eulab-technician'].includes(r.name));
+  if(privileged.length){await this.request(`/users/${encodeURIComponent(subject)}`,'DELETE');throw new ForbiddenException('Ruolo non consentito per un’identità aperta');}
+  return {subject,recovered};
+ }
+ /** Cancella l'identità aperta dal provider (sessioni comprese). Se non esiste più non è un errore. */
+ async removeOpenUser(subject:string){
+  try{await this.request(`/users/${encodeURIComponent(subject)}/logout`,'POST');await this.request(`/users/${encodeURIComponent(subject)}`,'DELETE');}
+  catch(error){if(!(error instanceof NotFoundException))throw error;}
+ }
+ /**
+  * Sessione dell'app per un'identità verificata, senza password: scambio di token del client server
+  * `connect-identity-admin` (impersonazione, audience connect-api). Richiede la funzione token-exchange del realm
+  * e il permesso di impersonare sugli utenti: vedi docs/REGISTRAZIONE-APERTA-API.md.
+  */
+ async sessionFor(subject:string):Promise<{accessToken:string;expiresIn:number}>{
+  const secret=process.env.OIDC_IDENTITY_ADMIN_SECRET;
+  if(!secret)throw new ServiceUnavailableException('Configura il servizio identità con scripts/setup-admin.mjs');
+  const r=await fetch(required('OIDC_INTERNAL_ISSUER')+'/protocol/openid-connect/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:token-exchange',client_id:'connect-identity-admin',client_secret:secret,requested_subject:subject,requested_token_type:'urn:ietf:params:oauth:token-type:access_token',audience:'connect-api'}),signal:AbortSignal.timeout(5000)});
+  if(!r.ok)throw new ServiceUnavailableException('Sessione non disponibile: riprova tra poco');
+  const t=await r.json();if(!t.access_token)throw new ServiceUnavailableException('Sessione non disponibile: riprova tra poco');
+  return {accessToken:t.access_token,expiresIn:Number(t.expires_in)||300};
  }
  async create(b:{username:string;email:string;displayName:string;userType:'admin'|'client';password:string;temporaryPassword:boolean},actor:string){
   await this.db.transaction(tx=>audit(tx,actor,'identity.sso.create.requested',b.username,{username:b.username,userType:b.userType}));
