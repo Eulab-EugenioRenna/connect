@@ -29,6 +29,11 @@ export async function runOutbox(db:Database,id:string,runner:string,getEffect: (
   else if(o.bot_archive_id){
    const bot=(await tx.query('SELECT actor,technical_admin,revision,enabled FROM wa_bots WHERE archive_id=$1',[o.bot_archive_id])).rows[0];
    allowed=!!bot&&bot.enabled&&bot.revision===o.bot_revision&&await bots.authorized(bot,o.installation_id,tx);
+  }else if(o.system_purpose==='open_registration_code'){
+   // Codice di verifica della registrazione aperta (EUL-2215): nessuna persona alle spalle. Vale finché l'app ha la
+   // registrazione accesa e il codice (10 minuti di vita) non è scaduto; poi non parte più.
+   const app=(await tx.query('SELECT a.open_registration FROM installations i JOIN applications a ON a.id=i.app_id WHERE i.id=$1',[o.installation_id])).rows[0];
+   allowed=o.installation_enabled&&app?.open_registration===true&&Date.now()-new Date(o.created_at).getTime()<=10*60_000;
   }else{
    const current=await introspect(unseal(o.authorization_cipher)),technical=current.realm_access?.roles?.includes('eulab-admin')===true;
    const txPolicy=new Authorization({query:async(sql:string,params:unknown[]=[]) => (await tx.query(sql,params)).rows} as Database);

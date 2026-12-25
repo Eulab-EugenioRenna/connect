@@ -2,14 +2,15 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Req }
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Admin, Public, RequestContext } from '../auth.js';
 import { ApiInput } from '../openapi.js';
+import { clientIp } from './client-ip.js';
 import { OpenRegistrationService, blockSchema, configSchema, resumeSchema, startSchema, verifySchema } from './open-registration.service.js';
 
-/** Endpoint pubblici (nome + telefono → codice → sessione). I limiti sono del figlio B, via OpenRegistrationGuard. */
+/** Endpoint pubblici (nome + telefono → codice → sessione). I limiti sono in `limits.ts`, via OpenRegistrationGuard. */
 @Controller('v1/open-registration') @ApiTags('Registrazione aperta')
 export class OpenRegistrationController {
   constructor(private readonly service: OpenRegistrationService) {}
   @Public() @Post('start') @HttpCode(200) @ApiInput(startSchema)
-  start(@Body() body: unknown, @Req() req: any) { return this.service.start(body, { origin: req.headers?.origin, ip: req.ip }); }
+  start(@Body() body: unknown, @Req() req: any) { return this.service.start(body, { origin: req.headers?.origin, ip: clientIp(req) }); }
   @Public() @Post('verify') @HttpCode(200) @ApiInput(verifySchema)
   verify(@Body() body: unknown) { return this.service.verify(body); }
   @Public() @Post('resume') @HttpCode(200) @ApiInput(resumeSchema)

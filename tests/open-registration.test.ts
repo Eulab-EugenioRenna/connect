@@ -54,7 +54,7 @@ const asGuest=(s:any,session:any,extra:any={})=>({Authorization:`Bearer ${sessio
 
 test('Telefono: normalizzazione E.164, mascheratura e provider test solo se esplicito',()=>{
  assert.equal(normalizePhone('+39 333 123-4567'),E164);assert.equal(normalizePhone('0039 333 1234567'),E164);
- assert.equal(normalizePhone('333 1234567'),null);assert.equal(normalizePhone('+0123456789'),null);assert.equal(normalizePhone('+39abc'),null);
+ assert.equal(normalizePhone('333 1234567'),E164);assert.equal(normalizePhone('393331234567'),E164);assert.equal(normalizePhone('+0123456789'),null);assert.equal(normalizePhone('+39abc'),null);
  assert.equal(maskPhone(E164),'+39•••••••567');
  assert.equal(createPhoneVerifier({}),null);assert(createPhoneVerifier({OPEN_REGISTRATION_PROVIDER:'test'}) instanceof TestPhoneVerifier);
 });

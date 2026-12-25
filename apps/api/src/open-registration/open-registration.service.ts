@@ -15,7 +15,7 @@ export const MAX_ATTEMPTS = 5;
 export const DEVICE_TTL_MS = 180 * 86_400_000;
 
 /**
- * Punto di aggancio per i limiti del figlio B (per numero, IP, app, giorno, prefissi a pagamento, registro eventi).
+ * Punto di aggancio per i limiti di EUL-2215 (`limits.ts`: per numero, IP, app, giorno, prefissi a pagamento, registro eventi).
  * Il nucleo lo chiama prima di creare la sfida e dopo l'invio; senza implementazione non fa nulla.
  */
 export interface OpenRegistrationGuard {
@@ -42,7 +42,7 @@ export class OpenRegistrationService {
     private readonly identities: IdentitiesService,
     @Optional() @Inject(PHONE_VERIFIER) verifier?: PhoneVerifier | null,
     @Optional() @Inject(OPEN_REGISTRATION_GUARD) guard?: OpenRegistrationGuard | null,
-  ) { this.verifier = verifier === undefined ? createPhoneVerifier() : verifier; this.guard = guard ?? null; }
+  ) { this.verifier = verifier === undefined ? createPhoneVerifier(process.env, { db }) : verifier; this.guard = guard ?? null; }
 
   private async target(appId: string, installationId: string) {
     const [row] = await this.db.query(

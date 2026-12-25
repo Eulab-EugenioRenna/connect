@@ -1,11 +1,21 @@
 /**
- * Normalizzazione minima in E.164 per il nucleo. Il figlio B (verifica e antiabuso) la può sostituire
- * con regole per paese e blocco dei prefissi a pagamento: basta mantenere la firma.
+ * Normalizzazione in E.164 (EUL-2215). Accetta «+39 333 123 4567», «0039 333…», e il numero senza prefisso
+ * («333 1234567»), a cui si aggiunge il prefisso del paese predefinito (+39). Lettere e simboli → null.
+ * Qui si controlla solo la forma; cosa è ammesso (cellulari, prefissi a pagamento, paesi) lo decide `phone-rules.ts`.
  */
-export function normalizePhone(raw: string): string | null {
-  const compact = String(raw ?? '').trim().replace(/[\s().-]/g, '');
-  const withPlus = compact.startsWith('00') ? '+' + compact.slice(2) : compact;
-  return /^\+[1-9]\d{6,14}$/.test(withPlus) ? withPlus : null;
+export const DEFAULT_COUNTRY = '39';
+
+export function normalizePhone(raw: string, defaultCountry: string = DEFAULT_COUNTRY): string | null {
+  const text = String(raw ?? '').trim();
+  if (!/^\+?[0-9\s().-]+$/.test(text)) return null;
+  const digits = text.replace(/\D/g, '');
+  let e164: string;
+  if (text.startsWith('+')) e164 = '+' + digits;
+  else if (digits.startsWith('00')) e164 = '+' + digits.slice(2);
+  // Senza prefisso: in Italia un numero nazionale ha al massimo 10 cifre, quindi da 11 in su il «39» c'è già.
+  else if (defaultCountry === '39' && digits.startsWith('39') && digits.length >= 11) e164 = '+' + digits;
+  else e164 = '+' + defaultCountry + digits;
+  return /^\+[1-9]\d{6,14}$/.test(e164) ? e164 : null;
 }
 
 /** +39•••••567: all'accoglienza basta riconoscere il numero, non leggerlo per intero. */
