@@ -2,7 +2,8 @@ import { Inject, Injectable, ForbiddenException } from '@nestjs/common';
 import { Database } from './database.js';
 import { Principal } from './auth.js';
 import { decision } from './policy.js';
-const openFunctions=(f:{openFunctions?:unknown;open_functions?:unknown}):string[]=>{const v=f.openFunctions??f.open_functions;return Array.isArray(v)?v.map(String):[];};
+import { isReservedFunction } from './open-registration/reserved-functions.js';
+const openFunctions=(f:{openFunctions?:unknown;open_functions?:unknown}):string[]=>{const v=f.openFunctions??f.open_functions;return Array.isArray(v)?v.map(String).filter(k=>!isReservedFunction(k)):[];};
 /** L'identità aperta vale solo per la propria app, a registrazione attiva e non bloccata, e solo per le funzioni apribili. */
 function openScope(f:any,permission:string){return f.openApp===f.appId&&f.openEnabled&&!f.openBlocked&&openFunctions(f).includes(permission);}
 @Injectable()

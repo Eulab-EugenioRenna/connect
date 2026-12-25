@@ -8,6 +8,7 @@ import { parse, uuid, key } from '../validation.js';
 import { codeHash, newCode, opaqueId, phoneHash, sameHash } from './crypto.js';
 import { ensureGuestRole, syncGuestPermissions } from './guest-role.js';
 import { maskPhone, normalizePhone } from './phone.js';
+import { isReservedFunction } from './reserved-functions.js';
 import { PHONE_VERIFIER, type PhoneVerifier, createPhoneVerifier } from './verifier.js';
 
 export const CODE_TTL_MS = 10 * 60_000;
@@ -195,6 +196,8 @@ export class OpenRegistrationService {
     await this.app(appId);
     const functions = [...new Set(b.functions)];
     if (b.enabled && !functions.length) throw new BadRequestException('Scegli almeno una funzione apribile prima di attivare la registrazione');
+    const reserved = functions.filter(isReservedFunction);
+    if (reserved.length) throw new BadRequestException('Funzioni di amministrazione non apribili: ' + reserved.join(', '));
     await this.db.transaction(async tx => {
       const valid = (await tx.query(`SELECT p.key FROM permissions p JOIN features f ON f.app_id=p.app_id AND f.key=p.feature_key WHERE p.app_id=$1 AND p.active AND f.active AND p.key IN (SELECT jsonb_array_elements_text($2::jsonb))`, [appId, JSON.stringify(functions)])).rows.map(r => r.key);
       const unknown = functions.filter(f => !valid.includes(f));

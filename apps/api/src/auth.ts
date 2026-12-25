@@ -7,7 +7,9 @@ import { introspect } from './oidc.js';
 import { hash } from './security.js';
 export const Public = () => SetMetadata('public',true);
 export const Admin = () => SetMetadata('admin',true);
-export interface Principal { subject?: string; admin: boolean; technician: boolean; installationId?: string; server: boolean; accessToken?:string; sessionId?:string }
+/** Endpoint che un'identità della registrazione aperta (Ospite) può raggiungere: tutti gli altri le rispondono 403. */
+export const OpenAllowed = () => SetMetadata('openAllowed',true);
+export interface Principal { subject?: string; admin: boolean; technician: boolean; installationId?: string; server: boolean; accessToken?:string; sessionId?:string; open?:boolean }
 export interface RequestContext { headers: Record<string,string | undefined>; principal: Principal }
 @Injectable()
 export class AuthGuard implements CanActivate {
@@ -54,6 +56,11 @@ export class AuthGuard implements CanActivate {
       }
     }
     if (!p.subject && !p.server) throw new UnauthorizedException('Autenticazione richiesta');
+    // Un'identità con riga in open_identities (registrazione aperta) raggiunge solo gli endpoint marcati @OpenAllowed().
+    if (p.subject) {
+      p.open = !!(await this.db.query('SELECT 1 FROM open_identities WHERE subject=$1',[p.subject]))[0];
+      if (p.open && !this.reflector.getAllAndOverride('openAllowed',[ctx.getHandler(),ctx.getClass()])) throw new ForbiddenException('Funzione non disponibile per l’accesso con il telefono');
+    }
     if (this.reflector.getAllAndOverride('admin',[ctx.getHandler(),ctx.getClass()]) && !p.admin) throw new ForbiddenException('Ruolo EULab Admin richiesto');
     req.principal = p; return true;
   }
