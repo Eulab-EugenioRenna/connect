@@ -43,7 +43,7 @@ test('Numeri: E.164 con +39 di default, forme valide e non valide',()=>{
 
 test('Numeri: cellulari ammessi, prefissi a pagamento e fissi rifiutati, paesi e prefissi configurabili',()=>{
  assert.deepEqual(checkDestination(E164),{ok:true});
- assert.deepEqual(checkDestination('+447911123456'),{ok:true});
+ assert.deepEqual(checkDestination('+447911123456',{OPEN_REGISTRATION_COUNTRIES:'any'}),{ok:true});
  const reason=(n:string,env:any={})=>{const v=checkDestination(n,env);return v.ok?'ok':v.reason;};
  for(const n of ['+39892123','+39894123456','+39899123456','+39144123456','+39166123456','+39178123456','+39199123456','+39848123456'])assert.equal(reason(n),'premium',n);
  for(const n of ['+979123456789','+882123456789','+881123456789','+449091234567','+447012345678','+19005551234','+18765551234','+18095551234'])assert.equal(reason(n),'premium',n);

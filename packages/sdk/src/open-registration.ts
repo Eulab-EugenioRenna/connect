@@ -1,6 +1,6 @@
 /**
  * Registrazione aperta con il telefono (EUL-2201/2217): nome + numero → codice → sessione, senza lasciare la pagina.
- * Dalle volte dopo il dispositivo è riconosciuto con un token da 180 giorni (`resume`), senza codice.
+ * Dalle volte dopo il dispositivo è riconosciuto con un token da 180 giorni (`resume`), senza codice; il token cambia a ogni `resume` e si salva quello nuovo.
  * Non serve SSO nel browser: la sessione arriva da Connect e vale per questa sola app.
  */
 export interface OpenRegistrationConfig {

@@ -64,7 +64,7 @@ Esempio completo e funzionante: `packages/sdk/examples/open-registration/index.h
 
 **Errori** (`OpenRegistrationError.code`, con messaggio già leggibile): `invalid_input` (nome/numero non validi, prefissi a pagamento o paesi non ammessi), `invalid_code` (sbagliato, scaduto, già usato: 5 tentativi per codice), `inactive` (registrazione non attiva per l'app), `too_many_requests` (limiti antiabuso, il messaggio non dice se il numero è registrato), `unavailable` (invio o sessione non disponibili), `device_unknown`, `no_pending_registration`, `network`.
 
-**Dove sta il token del dispositivo.** In `localStorage` (chiave `connect.open:<api>:<installazione>`), con scadenza a 180 giorni; `storage: null` lo tiene solo in memoria. Non contiene il telefono. Chi esegue codice nella pagina (XSS) lo può leggere: l'app deve avere una Content-Security-Policy stretta, come per ogni sessione. Il token di accesso resta in memoria e non viene salvato.
+**Dove sta il token del dispositivo.** In `localStorage` (chiave `connect.open:<api>:<installazione>`), con scadenza a 180 giorni **che si rinnova a ogni `resume`: il token cambia a ogni uso** e il browser salva quello nuovo (un token rubato e usato dopo che la persona ha ripreso la sessione risulta 401: si nota perché la persona deve rifare il codice); `storage: null` lo tiene solo in memoria. Non contiene il telefono. Chi esegue codice nella pagina (XSS) lo può leggere: l'app deve avere una Content-Security-Policy stretta, come per ogni sessione. Il token di accesso resta in memoria e non viene salvato.
 
 **Origine.** `start` controlla che l'`Origin` della pagina coincida con il dominio dell'installazione: la pagina deve stare su quel dominio (il CORS dell'API già lo consente).
 
@@ -150,9 +150,17 @@ Procedura consigliata:
 ### Elenco per l'accoglienza
 Il piano prevede che il numero arrivi all'app «solo se serve per l'elenco dell'accoglienza». **Non è implementato**: oggi l'app riceve solo nome e `localUserId`, e l'elenco con numeri mascherati è nell'Admin di Connect. Se l'accoglienza deve vedere i numeri nell'app serve una decisione esplicita (endpoint server-to-server che restituisce il numero per un `localUserId`, con registro degli accessi): non l'ho aggiunta.
 
+## Testo per l'informativa
+Da inserire, adattato, nell'informativa privacy dell'app (titolare: il cliente, es. la parrocchia; Connect è responsabile del trattamento). Il titolare decide forma e basi giuridiche.
+
+> **Registrazione con il telefono.** Per prenotare ci chiedi il tuo nome e il numero di telefono. Il numero serve solo a verificare che sia tuo: ti mandiamo un codice di 6 cifre via WhatsApp o SMS, valido 10 minuti. Non c'è nessuna password. Il numero è conservato cifrato e non viene mai mostrato all'app in chiaro; l'app riceve solo il tuo nome e un identificativo che non permette di risalire al numero. Chi gestisce le prenotazioni vede il numero parzialmente nascosto (+39•••••••567).
+> **Il messaggio con il codice** parte da un numero WhatsApp di EULAB e resta nella cronologia di quella conversazione sul telefono di chi gestisce il servizio, oltre che sul tuo; il codice scade dopo 10 minuti e si usa una sola volta. Se non completi la verifica, nome e numero inseriti sono cancellati dopo poche ore.
+> **Questo dispositivo.** Dopo la verifica il browser ricorda il dispositivo per 180 giorni, rinnovati a ogni accesso, così non devi rifare il codice. Puoi uscire in qualsiasi momento («Esci da questo dispositivo») e il ricordo viene cancellato; cambiando telefono o browser basta rifare nome, numero e codice.
+> **Conservazione e cancellazione.** Teniamo nome e numero finché hai l'accesso. Puoi chiedere la cancellazione al titolare: l'identità, il numero e i dispositivi collegati vengono eliminati e non si recuperano. Gli eventuali messaggi già presenti sul telefono di WhatsApp restano nella cronologia di quel telefono finché chi lo gestisce non li elimina. Registriamo solo che un codice è stato richiesto (data e un identificativo abbreviato e non reversibile), per prevenire abusi.
+
 ## Limiti noti
 - Il tempo con WhatsApp reale e con SMS reale non è misurato (nessun invio reale senza l'ok di Eugenio).
 - Collaudo SSO fatto su Keycloak locale pulito, non sul Keycloak di produzione: ripetere `--verify` dopo il deploy.
 - Le funzioni `token-exchange:v1` e `admin-fine-grained-authz:v1` sono **in anteprima** in Keycloak 26.x: un aggiornamento maggiore di Keycloak va riprovato con `--verify` prima di essere messo in produzione.
-- Il token del dispositivo vive in `localStorage`: se lo svuota il browser (modalità privata, pulizia dati) la persona rifà il codice.
+- Il token del dispositivo (ruotato a ogni `resume`, vecchio valido 5 minuti) vive in `localStorage`: se lo svuota il browser (modalità privata, pulizia dati) la persona rifà il codice.
 - Rilascio npm dell'SDK: solo da GitHub Actions con trusted publishing e approvazione; la versione di `package.json` non è stata cambiata (vedi `packages/sdk/CHANGELOG.md`).

@@ -14,6 +14,18 @@ const pause=(attempt:number)=>outboxRetry.delaySeconds[Math.min(attempt,outboxRe
 
 /** A queue item carries only the persisted outbox ID. Only a send verified as not sent is retried. */
 export async function runOutbox(db:Database,id:string,runner:string,getEffect: (sessionId:string)=>Promise<((payload:any)=>Promise<string>)|undefined>,automations=new AutomationService(db,new IdentitiesService(db))){
+ try{return await runOutboxItem(db,id,runner,getEffect,automations);}
+ finally{await scrubRegistrationCode(db,id).catch(()=>undefined);}
+}
+/**
+ * Codice di verifica della registrazione aperta (EUL-2250, voce 3): appena l'elemento non è più in coda (inviato, fallito,
+ * annullato, incerto) il numero e il testo si sostituiscono, così il numero non resta in `outbox` oltre l'invio.
+ */
+const SCRUBBED_PAYLOAD=JSON.stringify({kind:'text',to:'[numero rimosso]',text:'[codice rimosso]'});
+async function scrubRegistrationCode(db:Pick<Database,'query'>,id:string){
+ await db.query("UPDATE outbox SET payload=$2::jsonb WHERE id=$1 AND system_purpose='open_registration_code' AND state NOT IN ('queued','sending') AND payload->>'to' IS DISTINCT FROM '[numero rimosso]'",[id,SCRUBBED_PAYLOAD]);
+}
+async function runOutboxItem(db:Database,id:string,runner:string,getEffect: (sessionId:string)=>Promise<((payload:any)=>Promise<string>)|undefined>,automations:AutomationService){
  const [initial]=await db.query('SELECT o.*,s.runner_id FROM outbox o JOIN wa_sessions s ON s.id=o.session_id WHERE o.id=$1',[id]);
  if(!initial||initial.state!=='queued'||initial.runner_id!==runner)return;
  if(initial.not_before&&new Date(initial.not_before).getTime()>Date.now())return;
@@ -88,6 +100,8 @@ async function notSent(db:Database,id:string,from:string,attempt:number,reason:s
 async function markSent(db:Database,o:any,providerId:string,from:string){
  await db.transaction(async tx=>{
   const result=await tx.query("UPDATE outbox SET state='sent',provider_id=$2,error=NULL WHERE id=$1 AND state=$3 RETURNING id",[o.id,providerId,from]);if(!result.rowCount)return;
+  // Codice di registrazione: nessun evento né consegna ai webhook (porterebbero il numero del destinatario) e dati subito sostituiti.
+  if(o.system_purpose==='open_registration_code'){await scrubRegistrationCode(tx as any,o.id);return;}
   const session=(await tx.query('SELECT archive_id,number FROM wa_sessions WHERE id=$1',[o.session_id])).rows[0];
   const eventId=randomUUID(),occurredAt=new Date().toISOString();
   const payload={outboxId:o.id,providerId,sessionId:o.session_id,archiveId:session.archive_id,direction:'out',fromMe:true,senderId:session.number?session.number+'@c.us':null,recipientId:o.payload.to,occurredAt,source:'connect_outbox',delegationId:o.delegation_id||null};

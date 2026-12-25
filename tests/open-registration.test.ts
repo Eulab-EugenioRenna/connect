@@ -107,7 +107,7 @@ test('start, verify e resume con il provider test: identità isolata, membro con
   assert.equal((await h.request('/v1/authorize','POST',{installationId:s.installationId,permission},asGuest(s,person.session))).body.allowed,allowed,permission);
  // resume: il dispositivo viene riconosciuto senza codice
  const resumed=await h.injectRequest('/v1/open-registration/resume','POST',{deviceToken:person.deviceToken},{'Content-Type':'application/json'});
- assert.equal(resumed.status,200,resumed.text);assert.equal(resumed.body.subject,person.subject);assert.equal(resumed.body.deviceToken,undefined);
+ assert.equal(resumed.status,200,resumed.text);assert.equal(resumed.body.subject,person.subject);assert.notEqual(resumed.body.deviceToken,person.deviceToken);assert(resumed.body.deviceToken.length>=20);
  assert.equal((await h.injectRequest('/v1/open-registration/resume','POST',{deviceToken:'x'.repeat(43)},{'Content-Type':'application/json'})).status,401);
  // lo stesso numero di nuovo: stessa persona, nessun duplicato
  const again=await register(h,s,idp);assert.equal(again.subject,person.subject);assert.equal(idp.users.size,1);
@@ -302,10 +302,12 @@ test('Sessione senza password: scambio di token del client server, audience conn
  const h=await harness();const realFetch=globalThis.fetch;try{
  process.env.OIDC_IDENTITY_ADMIN_SECRET='segreto-di-prova';
  let seen:URLSearchParams|undefined;
- globalThis.fetch=(async(input:any,options:any={})=>{if(String(input).endsWith('/protocol/openid-connect/token')){seen=new URLSearchParams(options.body);return Response.json({access_token:'tok',expires_in:300});}return realFetch(input,options);}) as any;
- const identities=(enabled:boolean)=>{const service=new IdentitiesService({} as any);service.request=async()=>({body:{id:'sub-1',enabled},location:null});return service;};
+ const jwt=(claims:object)=>'x.'+Buffer.from(JSON.stringify(claims)).toString('base64url')+'.y';
+ const tok=jwt({sub:'sub-1',realm_access:{roles:['default-roles-eulab']}});
+ globalThis.fetch=(async(input:any,options:any={})=>{if(String(input).endsWith('/protocol/openid-connect/token')){seen=new URLSearchParams(options.body);return Response.json({access_token:tok,expires_in:300});}return realFetch(input,options);}) as any;
+ const identities=(enabled:boolean)=>{const service=new IdentitiesService({} as any);service.request=async()=>({body:{id:'sub-1',enabled,attributes:{eulab_open_app:['book']}},location:null});return service;};
  const session=await identities(true).sessionFor('sub-1');
- assert.deepEqual(session,{accessToken:'tok',expiresIn:300});
+ assert.deepEqual(session,{accessToken:tok,expiresIn:300});
  assert.equal(seen!.get('grant_type'),'urn:ietf:params:oauth:grant-type:token-exchange');assert.equal(seen!.get('requested_subject'),'sub-1');assert.equal(seen!.get('audience'),'connect-api');assert.equal(seen!.get('client_id'),'connect-identity-admin');
  globalThis.fetch=(async()=>new Response('no',{status:403})) as any;
  await assert.rejects(()=>identities(true).sessionFor('sub-1'),/Sessione non disponibile/);

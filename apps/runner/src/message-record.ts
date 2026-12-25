@@ -2,10 +2,13 @@ import {randomUUID} from 'node:crypto';
 import type {Database} from '../../api/src/database.js';
 import type {WhatsAppBotService} from '../../api/src/whatsapp-bot.service.js';
 import {interactiveContentSchema} from '../../api/src/whatsapp-interactive.js';
+import {isRegistrationCodeText} from '../../api/src/open-registration/providers.js';
 
 /** Shared by history, ordinary provider messages and normalized interactive callbacks. */
 export async function recordMessage(db:Database,bots:WhatsAppBotService,session:any,m:any,emit:boolean,media?:string){
  if(!m.id||!session.archive_id)return;
+ // Codice di verifica della registrazione aperta (EUL-2250): né archivio né evento, il numero del destinatario non deve uscire.
+ if(m.fromMe===true&&isRegistrationCodeText(m.body))return;
  if(['buttons_response','list_response','native_flow_response','interactive'].includes(m.type))return;
  const interactive=interactiveContentSchema.safeParse(m.interactiveContent),chatId=String(m.chatId||(m.fromMe?m.to:m.from)||'');
  if(!chatId)return;

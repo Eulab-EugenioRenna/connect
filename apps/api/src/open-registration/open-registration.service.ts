@@ -1,18 +1,25 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Database, audit } from '../database.js';
 import { IdentitiesService } from '../identities.service.js';
 import { hash, seal, secret, unseal } from '../security.js';
 import { parse, uuid, key } from '../validation.js';
+import { whatsappRecipient } from '../validation.js';
 import { codeHash, newCode, opaqueId, phoneHash, sameHash } from './crypto.js';
 import { ensureGuestRole, syncGuestPermissions } from './guest-role.js';
 import { maskPhone, normalizePhone } from './phone.js';
+import { SYSTEM_PURPOSE } from './providers.js';
 import { PHONE_VERIFIER, type PhoneVerifier, createPhoneVerifier } from './verifier.js';
 
 export const CODE_TTL_MS = 10 * 60_000;
 export const MAX_ATTEMPTS = 5;
 export const DEVICE_TTL_MS = 180 * 86_400_000;
+/** Sfide mai completate: nome e numero cifrato si cancellano dopo poche ore (non il giorno dopo). */
+export const CHALLENGE_KEEP_HOURS = 3;
+/** Dopo un `resume` il vecchio token del dispositivo vale ancora poco (due schede aperte insieme); poi solo il nuovo. */
+export const DEVICE_ROTATION_GRACE_SECONDS = 300;
+export const LINK_LIMIT_PER_HOUR = 20;
 
 /**
  * Punto di aggancio per i limiti di EUL-2215 (`limits.ts`: per numero, IP, app, giorno, prefissi a pagamento, registro eventi).
@@ -66,7 +73,7 @@ export class OpenRegistrationService {
     const target = await this.target(b.appId, b.installationId);
     if (ctx.origin && ctx.origin !== target.domain) throw new ForbiddenException('Origine non autorizzata');
     await this.guard?.beforeStart?.({ appId: b.appId, installationId: b.installationId, e164, ip: ctx.ip });
-    await this.db.query(`DELETE FROM open_challenges WHERE expires_at < now() - interval '1 day'`);
+    await this.purgeChallenges(this.db);
     const id = randomUUID(), code = newCode();
     await this.db.query(
       `INSERT INTO open_challenges(id,app_id,installation_id,phone_hash,phone_cipher,display_name,code_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -82,20 +89,40 @@ export class OpenRegistrationService {
     return { challengeId: id };
   }
 
+  private purgeChallenges(db: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) {
+    return db.query(`DELETE FROM open_challenges WHERE expires_at < now() - make_interval(hours => $1::int)`, [CHALLENGE_KEEP_HOURS]);
+  }
+
+  /** Installazione abilitata, registrazione accesa, funzioni apribili e licenza attiva: la stessa regola per `start`, `verify` e `resume`. */
+  private async openInstallation(query: (sql: string, params: unknown[]) => Promise<any[]>, installationId: string) {
+    const inst = (await query(
+      `SELECT i.id,i.app_id,i.customer_id,i.enabled,a.open_registration,a.open_registration_functions AS functions,l.state AS license_state,l.expires_at
+       FROM installations i JOIN applications a ON a.id=i.app_id LEFT JOIN licenses l ON l.customer_id=i.customer_id AND l.app_id=i.app_id WHERE i.id=$1`, [installationId]))[0];
+    const functions: string[] = Array.isArray(inst?.functions) ? inst.functions : [];
+    if (!inst || !inst.enabled || !inst.open_registration || !functions.length || inst.license_state !== 'active' || (inst.expires_at && new Date(inst.expires_at) <= new Date())) return null;
+    return { ...inst, functions };
+  }
+
+  /** Il cliente ha revocato la persona (membro disattivato o accesso all'app revocato)? Chi non è membro conta come non ammesso. */
+  private async revokedByCustomer(query: (sql: string, params: unknown[]) => Promise<any[]>, subject: string, customerId: string, appId: string) {
+    return (await query(
+      `SELECT 1 FROM memberships m WHERE m.subject=$1 AND m.customer_id=$2 AND NOT m.enabled UNION ALL
+       SELECT 1 FROM app_access_revocations WHERE subject=$1 AND customer_id=$2 AND app_id=$3`, [subject, customerId, appId])).length > 0;
+  }
+
   async verify(body: unknown) {
     const b = parse(verifySchema, body);
     const outcome = await this.db.transaction(async (tx): Promise<{ error: 'invalid' | 'inactive' } | { ok: any }> => {
+      await this.purgeChallenges(tx);
       const ch = (await tx.query('SELECT * FROM open_challenges WHERE id=$1 FOR UPDATE', [b.challengeId])).rows[0];
       if (!ch || ch.consumed_at || new Date(ch.expires_at) <= new Date() || ch.attempts >= MAX_ATTEMPTS) return { error: 'invalid' };
       if (!sameHash(codeHash(ch.id, b.code), ch.code_hash)) {
         await tx.query('UPDATE open_challenges SET attempts=attempts+1 WHERE id=$1', [ch.id]);
         return { error: 'invalid' };
       }
-      const inst = (await tx.query(
-        `SELECT i.id,i.app_id,i.customer_id,i.enabled,a.open_registration,a.open_registration_functions AS functions,l.state AS license_state,l.expires_at
-         FROM installations i JOIN applications a ON a.id=i.app_id LEFT JOIN licenses l ON l.customer_id=i.customer_id AND l.app_id=i.app_id WHERE i.id=$1`, [ch.installation_id])).rows[0];
-      const functions: string[] = Array.isArray(inst?.functions) ? inst.functions : [];
-      if (!inst || !inst.enabled || !inst.open_registration || !functions.length || inst.license_state !== 'active' || (inst.expires_at && new Date(inst.expires_at) <= new Date())) return { error: 'inactive' };
+      const run = async (sql: string, params: unknown[]) => (await tx.query(sql, params)).rows;
+      const inst = await this.openInstallation(run, ch.installation_id);
+      if (!inst) return { error: 'inactive' };
       const e164 = unseal(ch.phone_cipher);
       let created = false, person = (await tx.query('SELECT * FROM open_identities WHERE app_id=$1 AND phone_hash=$2 FOR UPDATE', [ch.app_id, ch.phone_hash])).rows[0];
       if (person) {
@@ -111,11 +138,8 @@ export class OpenRegistrationService {
       }
       // Membro del cliente con il solo ruolo Ospite; il collegamento riguarda solo questa installazione.
       await tx.query('INSERT INTO memberships(subject,customer_id,enabled) VALUES($1,$2,true) ON CONFLICT(subject,customer_id) DO NOTHING', [person.subject, inst.customer_id]);
-      const blockedByCustomer = (await tx.query(
-        `SELECT 1 FROM memberships m WHERE m.subject=$1 AND m.customer_id=$2 AND NOT m.enabled UNION ALL
-         SELECT 1 FROM app_access_revocations WHERE subject=$1 AND customer_id=$2 AND app_id=$3`, [person.subject, inst.customer_id, inst.app_id])).rows.length > 0;
-      if (blockedByCustomer) return { error: 'invalid' };
-      const role = await ensureGuestRole(tx, inst.customer_id, inst.app_id, functions);
+      if (await this.revokedByCustomer(run, person.subject, inst.customer_id, inst.app_id)) return { error: 'invalid' };
+      const role = await ensureGuestRole(tx, inst.customer_id, inst.app_id, inst.functions);
       await tx.query('INSERT INTO assignments(subject,customer_id,app_id,role_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING', [person.subject, inst.customer_id, inst.app_id, role]);
       await tx.query('INSERT INTO local_links(installation_id,local_user_id,subject) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [inst.id, person.local_user_id, person.subject]);
       await tx.query('UPDATE open_challenges SET consumed_at=now() WHERE id=$1', [ch.id]);
@@ -134,29 +158,58 @@ export class OpenRegistrationService {
 
   async resume(body: unknown) {
     const b = parse(resumeSchema, body);
-    const [d] = await this.db.query(
-      `SELECT d.id,d.subject,d.app_id,d.installation_id,oi.local_user_id,oi.blocked,u.enabled,u.display_name,a.open_registration,i.enabled AS installation_enabled
-       FROM open_devices d JOIN open_identities oi ON oi.subject=d.subject JOIN identities u ON u.subject=d.subject JOIN applications a ON a.id=d.app_id JOIN installations i ON i.id=d.installation_id
-       WHERE d.token_hash=$1 AND d.revoked_at IS NULL AND d.expires_at>now()`, [hash(b.deviceToken)]);
-    if (!d || d.blocked || !d.enabled || !d.open_registration || !d.installation_enabled) throw new UnauthorizedException('Dispositivo non riconosciuto');
-    const session = await this.identities.sessionFor(d.subject);
-    await this.db.query('UPDATE open_devices SET last_used_at=now() WHERE id=$1', [d.id]);
-    await this.db.query('UPDATE open_identities SET last_seen_at=now() WHERE subject=$1', [d.subject]);
-    return this.response(d.subject, d.display_name, d.local_user_id, d.app_id, d.installation_id, session);
+    const deny = () => new UnauthorizedException('Dispositivo non riconosciuto');
+    const outcome = await this.db.transaction(async tx => {
+      const run = async (sql: string, params: unknown[]) => (await tx.query(sql, params)).rows;
+      const d = (await run(
+        `SELECT d.id,d.subject,d.app_id,d.installation_id,oi.local_user_id,oi.blocked,u.enabled,u.display_name
+         FROM open_devices d JOIN open_identities oi ON oi.subject=d.subject JOIN identities u ON u.subject=d.subject
+         WHERE d.token_hash=$1 AND d.revoked_at IS NULL AND d.expires_at>now() FOR UPDATE OF d`, [hash(b.deviceToken)]))[0];
+      if (!d || d.blocked || !d.enabled) return null;
+      // Stesse regole di `verify`: installazione, flag, funzioni apribili, licenza, appartenenza e revoche del cliente.
+      const inst = await this.openInstallation(run, d.installation_id);
+      if (!inst || inst.app_id !== d.app_id) return null;
+      const member = (await run('SELECT 1 FROM memberships WHERE subject=$1 AND customer_id=$2 AND enabled', [d.subject, inst.customer_id])).length > 0
+        && (await run('SELECT 1 FROM local_links WHERE installation_id=$1 AND subject=$2', [d.installation_id, d.subject])).length > 0;
+      if (!member || await this.revokedByCustomer(run, d.subject, inst.customer_id, inst.app_id)) return null;
+      const session = await this.identities.sessionFor(d.subject);
+      // Il token cambia a ogni uso: il vecchio resta valido pochi minuti (due schede insieme, risposta persa), poi solo il nuovo.
+      // Un token rubato e riusato dopo che il proprietario ha ripreso la sessione non vale più, e il proprietario se ne accorge.
+      const deviceToken = secret(), deviceExpires = new Date(Date.now() + DEVICE_TTL_MS);
+      await tx.query('UPDATE open_devices SET last_used_at=now(), expires_at=LEAST(expires_at, now() + make_interval(secs => $2::int)) WHERE id=$1', [d.id, DEVICE_ROTATION_GRACE_SECONDS]);
+      await tx.query('INSERT INTO open_devices(id,token_hash,subject,app_id,installation_id,expires_at) VALUES($1,$2,$3,$4,$5,$6)', [randomUUID(), hash(deviceToken), d.subject, d.app_id, d.installation_id, deviceExpires]);
+      await tx.query(`DELETE FROM open_devices WHERE subject=$1 AND expires_at < now() - interval '1 hour'`, [d.subject]);
+      await tx.query('UPDATE open_identities SET last_seen_at=now() WHERE subject=$1', [d.subject]);
+      return this.response(d.subject, d.display_name, d.local_user_id, d.app_id, d.installation_id, session, { deviceToken, deviceTokenExpiresAt: deviceExpires.toISOString() });
+    });
+    if (!outcome) throw deny();
+    return outcome;
   }
 
   /**
    * Passaggio dalla riserva (EUL-2172): il backend dell'app, con le credenziali dell'installazione, chiede quali numeri che
    * già conosce sono registrati in questa app e riceve solo gli identificativi opachi (mai numeri che non ha mandato lui).
+   * Solo le persone collegate a QUESTA installazione (`local_links`): un altro cliente della stessa app non si vede.
+   * Limite per installazione all'ora; ogni chiamata lascia una riga nel registro (quanti numeri, quanti trovati, mai i numeri).
    */
   async link(installationId: string, body: unknown) {
     const b = parse(linkSchema, body);
     const [inst] = await this.db.query('SELECT app_id FROM installations WHERE id=$1 AND enabled', [installationId]);
     if (!inst) throw new ForbiddenException(INACTIVE);
+    const used = await this.db.transaction(async tx => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['open-registration-link:' + installationId]);
+      const n = (await tx.query(`SELECT count(*)::int AS n FROM audit WHERE action='open_registration.link' AND target=$1 AND created_at > now() - interval '1 hour'`, [installationId])).rows[0].n;
+      if (n >= LINK_LIMIT_PER_HOUR) return null;
+      await audit(tx as any, 'open-registration', 'open_registration.link', installationId, { appId: inst.app_id, requested: b.phones.length });
+      return n + 1;
+    });
+    if (used === null) throw new HttpException({ statusCode: 429, error: 'Too Many Requests', message: 'Troppe richieste di collegamento: riprova più tardi' }, HttpStatus.TOO_MANY_REQUESTS);
     const items = [];
     for (const phone of b.phones) {
       const e164 = normalizePhone(phone);
-      const [row] = e164 ? await this.db.query('SELECT local_user_id FROM open_identities WHERE app_id=$1 AND phone_hash=$2', [inst.app_id, phoneHash(inst.app_id, e164)]) : [];
+      const [row] = e164 ? await this.db.query(
+        `SELECT oi.local_user_id FROM open_identities oi JOIN local_links lk ON lk.subject=oi.subject AND lk.installation_id=$3
+         WHERE oi.app_id=$1 AND oi.phone_hash=$2`, [inst.app_id, phoneHash(inst.app_id, e164), installationId]) : [];
       items.push({ phone, localUserId: row?.local_user_id ?? null });
     }
     return { items };
@@ -224,7 +277,7 @@ export class OpenRegistrationService {
 
   private async person(appId: string, subject: string) {
     parse(key, appId); parse(z.string().uuid(), subject);
-    const [p] = await this.db.query('SELECT subject,phone_hash FROM open_identities WHERE subject=$1 AND app_id=$2', [subject, appId]);
+    const [p] = await this.db.query('SELECT subject,phone_hash,phone_cipher FROM open_identities WHERE subject=$1 AND app_id=$2', [subject, appId]);
     if (!p) throw new NotFoundException('Persona non trovata');
     return p;
   }
@@ -251,8 +304,17 @@ export class OpenRegistrationService {
     const p = await this.person(appId, subject);
     await this.db.transaction(tx => audit(tx as any, actor, 'open_registration.delete.requested', subject, { appId }));
     await this.identities.removeOpenUser(subject);
+    // Numero nel formato dell'invio WhatsApp: serve per trovare invii, eventi e consegne rimasti da prima della sostituzione immediata.
+    let recipient: string | null = null;
+    try { recipient = whatsappRecipient(unseal(p.phone_cipher)); } catch { recipient = null; }
     await this.db.transaction(async tx => {
       await tx.query('DELETE FROM open_challenges WHERE app_id=$1 AND phone_hash=$2', [appId, p.phone_hash]);
+      if (recipient) {
+        const stale = `SELECT id FROM events WHERE kind='message.sent' AND payload->>'recipientId'=$1 AND payload->>'outboxId' IN (SELECT id::text FROM outbox WHERE system_purpose=$2)`;
+        await tx.query(`DELETE FROM deliveries WHERE event_id IN (${stale})`, [recipient, SYSTEM_PURPOSE]);
+        await tx.query(`DELETE FROM events WHERE id IN (${stale})`, [recipient, SYSTEM_PURPOSE]);
+        await tx.query(`DELETE FROM outbox WHERE system_purpose=$2 AND payload->>'to'=$1`, [recipient, SYSTEM_PURPOSE]);
+      }
       for (const table of ['open_devices', 'notifications', 'assignments', 'app_access_revocations', 'local_links', 'app_local_users', 'memberships', 'open_identities', 'identities'])
         await tx.query(`DELETE FROM ${table} WHERE subject=$1`, [subject]);
       await audit(tx as any, actor, 'open_registration.delete', subject, { appId });

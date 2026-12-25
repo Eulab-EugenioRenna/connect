@@ -103,9 +103,16 @@ export class IdentitiesService {
   // Collaudo su Keycloak 26.3: lo scambio con impersonazione riesce anche per un utente disabilitato, quindi lo si controlla prima.
   const user=(await this.request('/users/'+encodeURIComponent(subject))).body;
   if(!user||user.enabled===false)throw new ForbiddenException('Identità disabilitata');
+  // Difesa in profondità (EUL-2250): il permesso di impersonare vale sull'intero realm, quindi lo scambio parte solo per
+  // un'identità della registrazione aperta (attributo `eulab_open_app`), mai per un utente EULAB qualunque.
+  const openApp=user.attributes?.eulab_open_app;
+  if(!Array.isArray(openApp)||!openApp.some((v:unknown)=>typeof v==='string'&&v))throw new ForbiddenException('Sessione non consentita per questa identità');
   const r=await fetch(required('OIDC_INTERNAL_ISSUER')+'/protocol/openid-connect/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:token-exchange',client_id:'connect-identity-admin',client_secret:secret,requested_subject:subject,requested_token_type:'urn:ietf:params:oauth:token-type:access_token',audience:'connect-api'}),signal:AbortSignal.timeout(5000)});
   if(!r.ok)throw new ServiceUnavailableException('Sessione non disponibile: riprova tra poco');
   const t=await r.json();if(!t.access_token)throw new ServiceUnavailableException('Sessione non disponibile: riprova tra poco');
+  // Il token scambiato non deve portare ruoli EULAB e deve essere proprio di questa identità, qualunque cosa risponda il provider.
+  let claims:any={};try{claims=JSON.parse(Buffer.from(String(t.access_token).split('.')[1],'base64url').toString());}catch{}
+  if(claims.sub!==subject||(claims.realm_access?.roles||[]).some((role:unknown)=>typeof role==='string'&&role.startsWith('eulab-')))throw new ForbiddenException('Sessione non consentita per questa identità');
   return {accessToken:t.access_token,expiresIn:Number(t.expires_in)||300};
  }
  async create(b:{username:string;email:string;displayName:string;userType:'admin'|'client';password:string;temporaryPassword:boolean},actor:string){

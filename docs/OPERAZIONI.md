@@ -71,6 +71,15 @@ Il backup non copia `.env`: conservare separatamente e in modo protetto la chiav
 
 `node scripts/restore-check.mjs backups/<snapshot>` verifica checksum e indice del dump. **Non prova un ripristino**.
 
+## Chiave dei dati della registrazione aperta
+
+`DATA_ENCRYPTION_KEY` non cifra solo segreti: con la registrazione aperta ne dipendono anche i **numeri di telefono** (`open_identities.phone_cipher` e `open_challenges.phone_cipher`, AES-GCM), il loro riconoscimento (`phone_hash`, HMAC-SHA256 con la stessa chiave), gli identificativi opachi `op_…` (HMAC) e i codici. Chiavi derivate separate (HKDF) non sono state introdotte: avrebbero cambiato tutti gli hash già scritti e fatto nascere identità duplicate; la separazione resta nel messaggio firmato (`eulab-connect:open:<scopo>:…`).
+
+- **Backup.** Conservare la chiave insieme a ogni backup del database, ma in un posto separato e protetto: un dump senza la chiave non permette di leggere i numeri né di riconoscere chi si è già registrato. Provare il ripristino con la stessa chiave (vedi «Prova di ripristino»).
+- **Perdita della chiave.** I numeri cifrati non si leggono più (l'elenco admin non li mostra) e `phone_hash` non riconosce più nessuno: chi si registra di nuovo diventa un'identità duplicata. Procedura: spegnere l'interruttore della registrazione aperta, cancellare le persone dall'Admin (cancella anche l'utente SSO), impostare la nuova chiave, riaccendere; le persone rifanno nome, numero e codice.
+- **Rotazione.** Non è supportata a caldo: cambiare `DATA_ENCRYPTION_KEY` rende illeggibili anche i segreti webhook e i token cifrati. Per ruotarla serve una migrazione guidata con la vecchia e la nuova chiave che ricifra `phone_cipher` e ricalcola `phone_hash` (e ricifra gli altri segreti), da eseguire a registrazione spenta e dopo un backup verificato. Finché non esiste lo script, trattare la chiave come non ruotabile e proteggerla di conseguenza.
+- **Pulizia.** Le sfide non completate (nome e numero cifrato) si cancellano dopo 3 ore dalla scadenza, a ogni `start` e a ogni `verify`.
+
 ## Prova di ripristino
 
 1. Verificare checksum. Preparare un progetto Compose separato, hostname, porte e volumi distinti; impedire egress WhatsApp e webhook durante la verifica, per non creare un secondo proprietario del numero o effetti esterni.

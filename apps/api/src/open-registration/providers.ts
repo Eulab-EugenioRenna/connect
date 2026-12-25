@@ -8,20 +8,24 @@ import type { PhoneVerifier } from './verifier.js';
  * Provider reali del codice (EUL-2215). Entrambi nascono spenti: `createPhoneVerifier` li crea solo con il provider
  * scelto E con OPEN_REGISTRATION_ALLOW_REAL_SEND=yes (l'ok di Eugenio alla spesa/uso). Nei test si usano finti.
  */
-export const CODE_TEXT = (code: string) => `EULAB · il tuo codice di verifica è ${code}\nVale 10 minuti. Non condividerlo con nessuno.`;
+const CODE_PREFIX = 'EULAB · il tuo codice di verifica è ';
+export const CODE_TEXT = (code: string) => `${CODE_PREFIX}${code}\nVale 10 minuti. Non condividerlo con nessuno.`;
 export const SYSTEM_PURPOSE = 'open_registration_code';
 const REMOVED = '[codice rimosso]';
+const NUMBER_REMOVED = '[numero rimosso]';
+/** Il messaggio è un nostro codice di verifica? Il runner non lo archivia né lo gira ai webhook (porterebbe numero e codice). */
+export const isRegistrationCodeText = (text: unknown) => typeof text === 'string' && text.startsWith(CODE_PREFIX);
 
 /**
  * WhatsApp dalla sessione Connect già collegata (nessun costo per messaggio). Il codice entra nella coda `outbox`
  * come invio di sistema: il runner lo autorizza solo se la registrazione aperta dell'app è accesa e il codice non è scaduto,
- * lo spedisce con le stesse regole di verifica e ripetizione degli altri messaggi. Dopo un'ora il testo del codice si cancella dalla coda.
+ * lo spedisce con le stesse regole di verifica e ripetizione degli altri messaggi. Appena inviato (o non più in coda) il runner sostituisce numero e testo; per i rimasti in coda, dopo un'ora.
  */
 export class WhatsAppVerifier implements PhoneVerifier {
   constructor(private readonly db: Database, private readonly sessionId: string) {}
   async send(e164: string, code: string, ctx: { appId: string }) {
     await this.db.query(
-      `UPDATE outbox SET payload=jsonb_set(payload,'{text}',to_jsonb($1::text)) WHERE system_purpose=$2 AND created_at < now() - interval '1 hour' AND payload->>'text' IS DISTINCT FROM $1::text`, [REMOVED, SYSTEM_PURPOSE]);
+      `UPDATE outbox SET payload=jsonb_build_object('kind','text','to',$3::text,'text',$1::text) WHERE system_purpose=$2 AND created_at < now() - interval '1 hour' AND (payload->>'text' IS DISTINCT FROM $1::text OR payload->>'to' IS DISTINCT FROM $3::text)`, [REMOVED, SYSTEM_PURPOSE, NUMBER_REMOVED]);
     const [session] = await this.db.query(
       `SELECT s.id,s.installation_id FROM wa_sessions s JOIN installations i ON i.id=s.installation_id WHERE s.id=$1 AND s.state='connected' AND s.closed_at IS NULL AND NOT s.delete_requested AND i.enabled`, [this.sessionId]);
     if (!session) throw new Error('Sessione WhatsApp di Connect non collegata');
