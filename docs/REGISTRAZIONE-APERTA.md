@@ -73,8 +73,8 @@ Esempio completo e funzionante: `packages/sdk/examples/open-registration/index.h
 ## Tempi misurati (criterio «sotto 60 secondi»)
 | Misura | Esito | Come |
 |---|---|---|
-| Prima registrazione nel browser (clic su «Invia il codice» → «Ciao …»), solo software | 115 ms | `npm run verify:open-registration`: Chromium vero, API vera, provider `test`, pagina dell'esempio |
-| Ricaricamento della pagina, dispositivo riconosciuto, nessun codice | 19 ms | idem |
+| Prima registrazione nel browser (clic su «Invia il codice» → «Ciao …»), solo software | 70–115 ms (due esecuzioni) | `npm run verify:open-registration`: Chromium vero, API vera, provider `test`, pagina dell'esempio |
+| Ricaricamento della pagina, dispositivo riconosciuto, nessun codice | 16–19 ms | idem |
 | Recupero da un nuovo dispositivo | nuovo codice, stessa identità (`localUserId` uguale) | idem |
 | Prima registrazione, SDK contro l'API (senza browser) | ~23 ms | `tests/open-registration-sdk.test.ts` |
 
