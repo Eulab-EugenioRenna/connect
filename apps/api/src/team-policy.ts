@@ -19,6 +19,8 @@ export class TeamPolicy {
   const p=req.principal;
   if(!p.installationId)throw new ForbiddenException('Installazione richiesta');
   if(!p.subject)throw new ForbiddenException('Identità personale richiesta');
+  // La squadra è dei membri del cliente: l'Ospite della registrazione aperta non la legge né la modifica (EUL-2249).
+  if(p.open)throw new ForbiddenException('Squadra non disponibile per l’accesso con il telefono');
   const [i]=await this.db.query('SELECT id,customer_id,app_id FROM installations WHERE id=$1 AND enabled=true',[p.installationId]);
   if(!i)throw new ForbiddenException('Installazione non attiva');
   const access=await this.policy.access(p,p.installationId);

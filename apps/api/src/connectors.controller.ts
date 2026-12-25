@@ -5,7 +5,7 @@ import { Body, Controller, Get, Post, Param, Query, Req, GoneException, Forbidde
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { Admin, Public, RequestContext } from './auth.js';
+import { Admin, OpenAllowed, Public, RequestContext } from './auth.js';
 import {CatalogService} from './catalog.service.js';
 import { Database, audit } from './database.js';
 import { Authorization } from './authorization.js';
@@ -57,13 +57,13 @@ export class ConnectorsController {
   if(!req.principal.installationId)throw new ForbiddenException('Installazione richiesta');
   return this.db.query('SELECT c.version,c.document FROM catalogs c JOIN installations i ON i.app_id=c.app_id JOIN applications a ON a.id=c.app_id WHERE i.id=$1 AND c.version=a.catalog_version',[req.principal.installationId]);
  }
- @Get('context') async context(@Req() req:RequestContext) {
+ @OpenAllowed() @Get('context') async context(@Req() req:RequestContext) {
    const p=req.principal;
    if(!p.installationId)return {subject:p.subject,admin:p.admin,technician:p.technician};
    const [i]=await this.db.query('SELECT id,customer_id,app_id,domain,description,integration,base_path,fallback_url FROM installations WHERE id=$1',[p.installationId]);
    return {...i,admin:p.admin,technician:p.technician,...await this.policy.access(p,p.installationId)};
  }
- @Post('authorize') @ApiInput(connectorAuthorizeSchema) async authorize(@Body() body:unknown,@Req() req:RequestContext) {
+ @OpenAllowed() @Post('authorize') @ApiInput(connectorAuthorizeSchema) async authorize(@Body() body:unknown,@Req() req:RequestContext) {
    const b=parse(connectorAuthorizeSchema,body);return this.policy.check(req.principal,b.installationId,b.permission);
  }
  @Post('pairing/redeem') @Public() @ApiInput(connectorRedeemSchema) async redeem(@Body() body:unknown) {

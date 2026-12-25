@@ -14,7 +14,7 @@ const rememberSchema=z.object({enabled:z.boolean(),idleSeconds:z.number().int().
 @Controller('v1/security') @ApiTags('Sicurezza account') @ApiBearerAuth()
 export class AccountSecurityController {
  constructor(private readonly identities:IdentitiesService,private readonly db:Database,private readonly mail:MailService){}
- private subject(req:RequestContext){if(!req.principal.subject)throw new ForbiddenException('Identità personale richiesta');return req.principal.subject;}
+ private subject(req:RequestContext){if(!req.principal.subject)throw new ForbiddenException('Identità personale richiesta');if(req.principal.open)throw new ForbiddenException('Sicurezza dell’account non disponibile per l’accesso con il telefono');return req.principal.subject;}
  private async account(subject:string){
   const path='/users/'+encodeURIComponent(subject),user=(await this.identities.request(path)).body;
   if(user.serviceAccountClientId||user.username?.startsWith('service-account-'))throw new ForbiddenException('Account di servizio protetto');

@@ -1,6 +1,6 @@
 import {Controller,ForbiddenException,Get,Req} from '@nestjs/common';
 import {ApiBearerAuth,ApiTags} from '@nestjs/swagger';
-import {RequestContext} from './auth.js';
+import {OpenAllowed,RequestContext} from './auth.js';
 import {Database} from './database.js';
 import {IdentitiesService} from './identities.service.js';
 import {SiteIconService} from './site-icon.service.js';
@@ -19,7 +19,8 @@ export interface PortalApplication {installationId:string;appId:string;appName:s
 export class MeController {
  constructor(private readonly db:Database,private readonly identities:IdentitiesService,private readonly siteIcons:SiteIconService){}
 
- @Get() async me(@Req() req:RequestContext){
+ /** «Chi sono»: l'Ospite lo vede (solo la propria app, nessuna email); il resto di /v1/me/* no. */
+ @OpenAllowed() @Get() async me(@Req() req:RequestContext){
   const p=req.principal;
   if(!p.subject||p.server||p.installationId)throw new ForbiddenException('Identità personale richiesta');
   const [identity]=await this.db.query('SELECT display_name,enabled FROM identities WHERE subject=$1',[p.subject]);

@@ -19,7 +19,7 @@ const connectSchema=z.object({installationIds:z.array(uuid).min(1).max(50),phone
 export class MeWhatsAppController {
  constructor(private readonly db:Database,private readonly wa:WhatsAppService,private readonly me:MeController){}
 
- private subject(req:RequestContext){const p=req.principal;if(!p.subject||p.server||p.installationId)throw new ForbiddenException('Identità personale richiesta');return p.subject;}
+ private subject(req:RequestContext){const p=req.principal;if(!p.subject||p.server||p.installationId)throw new ForbiddenException('Identità personale richiesta');if(p.open)throw new ForbiddenException('WhatsApp personale non disponibile per l’accesso con il telefono');return p.subject;}
  /** Le app che la persona può aprire: solo a queste può dare i suoi numeri. */
  private async apps(subject:string){return this.me.portalApplications(subject);}
  private async canOpen(subject:string,installationId:string){parse(uuid,installationId);if(!(await this.apps(subject)).some(a=>a.installationId===installationId))throw new ForbiddenException('App non disponibile per il tuo account');}
