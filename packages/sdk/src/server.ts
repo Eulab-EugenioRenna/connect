@@ -130,6 +130,8 @@ export class ConnectServer {
   */
  requestTeamPasswordReset(accessToken:string,subject:string){return this.request<{requested:true}>('/v1/team/users/'+encodeURIComponent(subject)+'/password-reset','POST',{},accessToken);}
  mirrorUser(user:LocalUserProfile){return this.request<MirroredUser>('/v1/users/mirror','POST',user);}
+ /** Registrazione aperta, passaggio dalla riserva: per i numeri che l'app già conosce restituisce l'identificativo opaco (`localUserId`) di chi è registrato in questa app, altrimenti `null`. Fino a 200 numeri per chiamata. */
+ openRegistrationLink(phones:string[]){return this.request<{items:{phone:string;localUserId:string|null}[]}>('/v1/open-registration/link','POST',{phones});}
  async mirrorApplicationUser(accessToken:string,user:ApplicationMirrorInput){
   try{return await this.request<ApplicationTeamUserResult>('/v1/users/mirror','POST',user,accessToken);}
   catch(error){if(error instanceof ConnectApiError)throw error;throw new ConnectApiError(0,{code:'mirror_outcome_uncertain',message:'Esito incerto: verifica e riprendi esplicitamente sullo stesso ID locale'});}

@@ -27,6 +27,8 @@ export const OPEN_REGISTRATION_GUARD = 'EULAB_OPEN_REGISTRATION_GUARD';
 export const startSchema = z.object({ appId: key, installationId: uuid, name: z.string().trim().min(1).max(80).refine(v => !/[\u0000-\u001f\u007f]/.test(v), 'Nome non valido'), phone: z.string().min(5).max(40) }).strict();
 export const verifySchema = z.object({ challengeId: uuid, code: z.string().regex(/^\d{6}$/) }).strict();
 export const resumeSchema = z.object({ deviceToken: z.string().min(20).max(200) }).strict();
+export const logoutSchema = resumeSchema;
+export const linkSchema = z.object({ phones: z.array(z.string().min(5).max(40)).min(1).max(200) }).strict();
 export const configSchema = z.object({ enabled: z.boolean(), functions: z.array(key).max(200), dailyCap: z.number().int().min(0).max(100000) }).strict();
 export const blockSchema = z.object({ blocked: z.boolean() }).strict();
 
@@ -141,6 +143,30 @@ export class OpenRegistrationService {
     await this.db.query('UPDATE open_devices SET last_used_at=now() WHERE id=$1', [d.id]);
     await this.db.query('UPDATE open_identities SET last_seen_at=now() WHERE subject=$1', [d.subject]);
     return this.response(d.subject, d.display_name, d.local_user_id, d.app_id, d.installation_id, session);
+  }
+
+  /**
+   * Passaggio dalla riserva (EUL-2172): il backend dell'app, con le credenziali dell'installazione, chiede quali numeri che
+   * già conosce sono registrati in questa app e riceve solo gli identificativi opachi (mai numeri che non ha mandato lui).
+   */
+  async link(installationId: string, body: unknown) {
+    const b = parse(linkSchema, body);
+    const [inst] = await this.db.query('SELECT app_id FROM installations WHERE id=$1 AND enabled', [installationId]);
+    if (!inst) throw new ForbiddenException(INACTIVE);
+    const items = [];
+    for (const phone of b.phones) {
+      const e164 = normalizePhone(phone);
+      const [row] = e164 ? await this.db.query('SELECT local_user_id FROM open_identities WHERE app_id=$1 AND phone_hash=$2', [inst.app_id, phoneHash(inst.app_id, e164)]) : [];
+      items.push({ phone, localUserId: row?.local_user_id ?? null });
+    }
+    return { items };
+  }
+
+  /** «Esci da questo dispositivo»: revoca il token. Risposta identica se il token non esiste (non rivela nulla). */
+  async logout(body: unknown) {
+    const b = parse(logoutSchema, body);
+    await this.db.query('UPDATE open_devices SET revoked_at=now() WHERE token_hash=$1 AND revoked_at IS NULL', [hash(b.deviceToken)]);
+    return { ok: true };
   }
 
   private response(subject: string, displayName: string, localUserId: string, appId: string, installationId: string, session: { accessToken: string; expiresIn: number }, device?: { deviceToken: string; deviceTokenExpiresAt: string }) {

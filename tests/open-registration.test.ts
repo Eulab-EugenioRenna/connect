@@ -303,10 +303,14 @@ test('Sessione senza password: scambio di token del client server, audience conn
  process.env.OIDC_IDENTITY_ADMIN_SECRET='segreto-di-prova';
  let seen:URLSearchParams|undefined;
  globalThis.fetch=(async(input:any,options:any={})=>{if(String(input).endsWith('/protocol/openid-connect/token')){seen=new URLSearchParams(options.body);return Response.json({access_token:'tok',expires_in:300});}return realFetch(input,options);}) as any;
- const session=await new IdentitiesService({} as any).sessionFor('sub-1');
+ const identities=(enabled:boolean)=>{const service=new IdentitiesService({} as any);service.request=async()=>({body:{id:'sub-1',enabled},location:null});return service;};
+ const session=await identities(true).sessionFor('sub-1');
  assert.deepEqual(session,{accessToken:'tok',expiresIn:300});
  assert.equal(seen!.get('grant_type'),'urn:ietf:params:oauth:grant-type:token-exchange');assert.equal(seen!.get('requested_subject'),'sub-1');assert.equal(seen!.get('audience'),'connect-api');assert.equal(seen!.get('client_id'),'connect-identity-admin');
  globalThis.fetch=(async()=>new Response('no',{status:403})) as any;
- await assert.rejects(()=>new IdentitiesService({} as any).sessionFor('sub-1'),/Sessione non disponibile/);
+ await assert.rejects(()=>identities(true).sessionFor('sub-1'),/Sessione non disponibile/);
+ // Keycloak concede lo scambio anche a un utente disabilitato: lo si ferma prima, senza chiamare lo scambio.
+ let exchanged=false;globalThis.fetch=(async()=>{exchanged=true;return Response.json({access_token:'tok'});}) as any;
+ await assert.rejects(()=>identities(false).sessionFor('sub-1'),/Identità disabilitata/);assert.equal(exchanged,false);
  }finally{globalThis.fetch=realFetch;delete process.env.OIDC_IDENTITY_ADMIN_SECRET;await h.close();}
 });

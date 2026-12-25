@@ -16,6 +16,8 @@
     "verify": "npm test && npm run build && npm run infra:check",
     "test:http": "tsc -p apps/api/tsconfig.json && node --test tests/http.test.mjs",
     "verify:ui": "node scripts/verify-ui.mjs",
+    "verify:open-registration": "tsc -p apps/api/tsconfig.json && tsc -p packages/sdk/tsconfig.json && node scripts/verify-open-registration-browser.mjs",
+    "setup:open-registration-sso": "node scripts/setup-open-registration-sso.mjs",
     "screens:ui": "node scripts/screens-ui.mjs",
     "brand:sync": "node scripts/sync-brand.mjs",
     "prebuild": "npm run brand:sync",

@@ -5,6 +5,8 @@ export type {WhatsAppBotDefinition,WhatsAppBotNode,WhatsAppBotState,WhatsAppBotT
 export {defineFunctions,functionsResponse,functionCatalogPath} from './functions.js';
 export type {AppFunction,FunctionMatrix,AccessResult,ConnectUser,TeamFunction,TeamRole,TeamUser,TeamOverview,TeamRoleInput,TeamUserAssignment,TeamRevocation,TeamRestore} from './functions.js';
 import type {AccessResult,ConnectUser,TeamFunction,TeamOverview,TeamRole,TeamRoleInput,TeamUser,TeamUserAssignment,TeamRevocation,TeamRestore} from './functions.js';
+export {ConnectOpenRegistration,OpenRegistrationError} from './open-registration.js';
+export type {OpenRegistrationConfig,OpenRegistrationPerson,OpenRegistrationErrorCode} from './open-registration.js';
 import {whatsappClient} from './whatsapp.js';
 export type {WhatsAppSession,WhatsAppArchive,Conversation,WhatsAppMessage,WhatsAppPayload} from './whatsapp.js';
 export interface BrowserConfig {apiUrl:string;installationId?:string;issuer:string;clientId:string;redirectUri:string;functionFallbackUrl?:string}

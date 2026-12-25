@@ -1,6 +1,6 @@
 # Registrazione aperta · nucleo API e dati (EUL-2214)
 
-Piano: EUL-2201. Questo file descrive solo il nucleo lato server; il flusso nella pagina (SDK) è di EUL-2217 (`docs/REGISTRAZIONE-APERTA.md`).
+Piano: EUL-2201. Questo file descrive solo il nucleo lato server; il flusso nella pagina (SDK), il collaudo SSO e il passaggio dalla riserva sono in [REGISTRAZIONE-APERTA.md](REGISTRAZIONE-APERTA.md) (EUL-2217).
 
 ## Come funziona
 1. **Flag per app** `applications.open_registration` (spento di default) + `open_registration_functions` (le funzioni apribili scelte dall'admin) + `open_registration_daily_cap` (salvato qui, applicato dal verificatore). Con il flag spento nulla cambia per le app già collegate.
@@ -16,15 +16,17 @@ Pubblici (nessun token), `POST`, risposta 200:
 - `/v1/open-registration/start` `{appId, installationId, name, phone}` → `{challengeId}`. Identica per numero nuovo ed esistente (il codice parte sempre; nulla viene creato nell'SSO). Se arriva l'header `Origin` deve coincidere con il dominio dell'installazione. Errori: 400 numero/nome non validi, 403 registrazione non attiva (flag, installazione, licenza), 503 non configurata o invio fallito.
 - `/v1/open-registration/verify` `{challengeId, code}` → `{subject, localUserId, displayName, appId, installationId, session:{accessToken, tokenType, expiresIn}, deviceToken, deviceTokenExpiresAt}`.
 - `/v1/open-registration/resume` `{deviceToken}` → come sopra senza `deviceToken`; 401 se revocato, scaduto, bloccato o flag spento.
+- `/v1/open-registration/logout` `{deviceToken}` → `{ok:true}` (EUL-2217): revoca il token del dispositivo; risposta identica se il token non esiste.
+- `/v1/open-registration/link` `{phones[1..200]}` → `{items:[{phone, localUserId|null}]}` (EUL-2217): **solo backend dell'app** (`X-Installation-Id` + `X-Installation-Secret`, nessun `Origin`; 403 altrimenti). Ritrova gli identificativi opachi dei numeri che l'app già conosce, per il passaggio dalla riserva. Nessun numero esce.
 - Recupero: di nuovo `start` sullo stesso numero.
 
 Admin (EULAB Admin): `GET|PUT /v1/applications/:id/open-registration` `{enabled, functions[], dailyCap}` (la GET restituisce anche `available`: i permessi attivi tra cui scegliere); `GET …/people?installationId&search&page` → `{items,total,page}` con numero mascherato; `PUT …/people/:subject` `{blocked}`; `DELETE …/people/:subject` (identità SSO, dati e numero).
 
 ## Per chi integra
 - **Verificatore**: `apps/api/src/open-registration/verifier.ts`. `OPEN_REGISTRATION_PROVIDER=test` attiva il provider di prova; senza valore `start` risponde 503. Il figlio B aggiunge i provider in `createPhoneVerifier` (o registra un provider Nest `PHONE_VERIFIER`) e i limiti con un provider `OPEN_REGISTRATION_GUARD` (`beforeStart`/`afterSend`), senza toccare il nucleo. `normalizePhone` (`phone.ts`) è ora la versione completa di EUL-2215 (vedi sotto).
-- **Sessione senza password**: `IdentitiesService.sessionFor` usa lo scambio di token di Keycloak (`grant_type=…token-exchange`, `requested_subject`, `audience=connect-api`) con il client `connect-identity-admin`. Va abilitata la funzione `token-exchange` del realm e il permesso di impersonare gli utenti per quel client: **non è nello script di setup e non è stata provata su un Keycloak vero** (nei test lo scambio è simulato). Va fatta e verificata in staging prima di accendere il flag in produzione.
+- **Sessione senza password**: `IdentitiesService.sessionFor` usa lo scambio di token di Keycloak (`grant_type=…token-exchange`, `requested_subject`, `audience=connect-api`) con il client `connect-identity-admin`. **Provato su Keycloak 26.3.3 (EUL-2217)**: richiede `KC_FEATURES=token-exchange:v1,admin-fine-grained-authz:v1` e i permessi impersonate + token-exchange su `connect-api`, configurati da `scripts/setup-open-registration-sso.mjs`; tutta la procedura e l'esito del collaudo sono in [REGISTRAZIONE-APERTA.md](REGISTRAZIONE-APERTA.md). `sessionFor` rifiuta gli utenti disabilitati (Keycloak li scambierebbe lo stesso).
 - **Migrazione** `024-registrazione-aperta.sql`: solo aggiunte (colonne con default, tabelle nuove, indice parziale). Backup del database prima, come per le altre.
-- La creazione dell'utente SSO senza email dipende dal profilo utente del realm: da verificare nello stesso collaudo.
+- La creazione dell'utente SSO senza email è provata (EUL-2217). L'attributo `eulab_open_app` va dichiarato nel profilo utente del realm (lo fa `scripts/identity-proof-profile.mjs`, chiamato da `setup-admin.mjs` e dallo script sopra): senza, Keycloak lo scarta in silenzio.
 
 ## Verifica del telefono e antiabuso (EUL-2215)
 File: `phone.ts`, `phone-rules.ts`, `limits.ts`, `providers.ts`, `client-ip.ts`; migrazione `025-registrazione-aperta-limiti.sql` (solo aggiunte: tabella `open_send_log`, colonna `outbox.system_purpose`).

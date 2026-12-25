@@ -1,5 +1,5 @@
 // Reserved provider metadata used for recovery; no person can edit their own proof.
-export const identityProofAttributes=['eulab_mirror_proof','eulab_app_mirror_profile','eulab_onboarding_request','eulab_onboarding_source'];
+export const identityProofAttributes=['eulab_mirror_proof','eulab_app_mirror_profile','eulab_onboarding_request','eulab_onboarding_source','eulab_open_app'];
 export async function configureIdentityProofProfile(admin){
  const current=await admin('/users/profile'),attributes=[...(current.attributes||[])];
  for(const name of identityProofAttributes){

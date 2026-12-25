@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Registrazione aperta · esempio</title>
+<style>
+ body{font:16px/1.4 system-ui,sans-serif;max-width:26rem;margin:2rem auto;padding:0 1rem}
+ label{display:block;margin:.8rem 0 .2rem}input,button{font:inherit;padding:.5rem;width:100%;box-sizing:border-box}
+ button{margin-top:1rem}[hidden]{display:none}#error{color:#b00020}
+</style>
+<h1>Prenota il tuo posto</h1>
+<p id="error" role="alert" hidden></p>
+<!-- Passo 1: nome e telefono -->
+<form id="start" hidden>
+ <label for="name">Nome e cognome</label><input id="name" name="name" autocomplete="name" required maxlength="80">
+ <label for="phone">Telefono</label><input id="phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="333 1234567" required>
+ <button>Invia il codice</button>
+</form>
+<!-- Passo 2: codice ricevuto -->
+<form id="verify" hidden>
+ <p>Ti abbiamo scritto un codice di 6 cifre.</p>
+ <label for="code">Codice</label><input id="code" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9 ]{6,7}" required>
+ <button>Conferma</button>
+</form>
+<!-- Fatto: persona riconosciuta -->
+<section id="done" hidden>
+ <p>Ciao <strong id="who"></strong>!</p>
+ <button id="signout" type="button">Esci da questo dispositivo</button>
+</section>
+<script type="module">
+ // In un'app vera: import {ConnectOpenRegistration,OpenRegistrationError} from '@eulab/connect/open-registration';
+ import {ConnectOpenRegistration,OpenRegistrationError} from './sdk/open-registration.js';
+ const cfg=document.querySelector('meta[name=connect]')?.content?JSON.parse(document.querySelector('meta[name=connect]').content):window.CONNECT_CONFIG;
+ const connect=new ConnectOpenRegistration(cfg);
+ const $=id=>document.getElementById(id),show=name=>{for(const id of ['start','verify','done'])$(id).hidden=id!==name;};
+ const fail=e=>{$('error').textContent=e instanceof OpenRegistrationError?e.message:'Qualcosa non ha funzionato. Riprova.';$('error').hidden=false;};
+ const ok=person=>{$('error').hidden=true;$('who').textContent=person.displayName;show('done');document.body.dataset.state='done';};
+ $('start').addEventListener('submit',async e=>{e.preventDefault();$('error').hidden=true;try{await connect.start({name:$('name').value,phone:$('phone').value});show('verify');$('code').focus();document.body.dataset.state='code';}catch(error){fail(error);}});
+ $('verify').addEventListener('submit',async e=>{e.preventDefault();$('error').hidden=true;try{ok(await connect.verify($('code').value));}catch(error){fail(error);}});
+ $('signout').addEventListener('click',async()=>{await connect.signOut();show('start');document.body.dataset.state='start';});
+ // Dalle volte dopo: nessun codice. `null` = serve registrarsi; un errore di rete lascia il dispositivo e si può riprovare.
+ try{const person=await connect.resume();if(person)ok(person);else{show('start');document.body.dataset.state='start';}}catch(error){show('start');document.body.dataset.state='start';fail(error);}
+</script>
+</html>

@@ -16,6 +16,10 @@
     "./application": {
       "types": "./dist/application.d.ts",
       "import": "./dist/application.js"
+    },
+    "./open-registration": {
+      "types": "./dist/open-registration.d.ts",
+      "import": "./dist/open-registration.js"
     }
   },
   "scripts": {

@@ -100,6 +100,9 @@ export class IdentitiesService {
  async sessionFor(subject:string):Promise<{accessToken:string;expiresIn:number}>{
   const secret=process.env.OIDC_IDENTITY_ADMIN_SECRET;
   if(!secret)throw new ServiceUnavailableException('Configura il servizio identità con scripts/setup-admin.mjs');
+  // Collaudo su Keycloak 26.3: lo scambio con impersonazione riesce anche per un utente disabilitato, quindi lo si controlla prima.
+  const user=(await this.request('/users/'+encodeURIComponent(subject))).body;
+  if(!user||user.enabled===false)throw new ForbiddenException('Identità disabilitata');
   const r=await fetch(required('OIDC_INTERNAL_ISSUER')+'/protocol/openid-connect/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:token-exchange',client_id:'connect-identity-admin',client_secret:secret,requested_subject:subject,requested_token_type:'urn:ietf:params:oauth:token-type:access_token',audience:'connect-api'}),signal:AbortSignal.timeout(5000)});
   if(!r.ok)throw new ServiceUnavailableException('Sessione non disponibile: riprova tra poco');
   const t=await r.json();if(!t.access_token)throw new ServiceUnavailableException('Sessione non disponibile: riprova tra poco');

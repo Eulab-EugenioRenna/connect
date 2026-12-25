@@ -2,6 +2,11 @@
 
 Versione pubblicata su npm (`latest`): **0.14.0**. Le note delle versioni precedenti restano com'erano.
 
+## Prossima versione (candidata, non ancora pubblicata)
+- Registrazione aperta con il telefono: `@eulab/connect/open-registration` (esportato anche da `@eulab/connect/browser`). `ConnectOpenRegistration` con `start`, `verify`, `resume`, `accessToken`, `request`, `signOut`: nome + telefono → codice → sessione nella pagina; token del dispositivo di 180 giorni, revocabile, e `resume` senza codice dalle volte dopo. Errori tipizzati (`OpenRegistrationError.code`). Guida: `docs/REGISTRAZIONE-APERTA.md` del repository; esempio in `examples/open-registration`.
+- `ConnectServer.openRegistrationLink(phones)`: per il passaggio dalla riserva, ritrova gli identificativi opachi dei numeri già noti all'app.
+- Richiede un Connect con migrazioni fino alla **025** e la registrazione aperta accesa per l'app.
+
 ## 0.15.0 (candidata, non ancora pubblicata)
 - Pagamenti tramite il gateway di Connect (contratto `docs/PAGAMENTI.md`): `defineBilling()` per dichiarare piani e addon nella matrice (`schemaVersion: 2`); `ConnectBilling` con `checkout`, `confirm`, `change`, `portal`, `subscription`, `registerWebhook`; `parseBillingEvent()` per l'evento firmato `billing.subscription.updated`.
 - `ConnectApplication.billing`: lo stesso client con la credenziale della sorgente.

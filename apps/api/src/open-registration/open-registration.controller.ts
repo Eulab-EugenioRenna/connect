@@ -1,9 +1,9 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, HttpCode, Param, Post, Put, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Admin, Public, RequestContext } from '../auth.js';
 import { ApiInput } from '../openapi.js';
 import { clientIp } from './client-ip.js';
-import { OpenRegistrationService, blockSchema, configSchema, resumeSchema, startSchema, verifySchema } from './open-registration.service.js';
+import { OpenRegistrationService, blockSchema, configSchema, linkSchema, logoutSchema, resumeSchema, startSchema, verifySchema } from './open-registration.service.js';
 
 /** Endpoint pubblici (nome + telefono → codice → sessione). I limiti sono in `limits.ts`, via OpenRegistrationGuard. */
 @Controller('v1/open-registration') @ApiTags('Registrazione aperta')
@@ -15,6 +15,15 @@ export class OpenRegistrationController {
   verify(@Body() body: unknown) { return this.service.verify(body); }
   @Public() @Post('resume') @HttpCode(200) @ApiInput(resumeSchema)
   resume(@Body() body: unknown) { return this.service.resume(body); }
+  /** Solo dal backend dell'app (credenziali dell'installazione), mai dal browser. */
+  @Post('link') @HttpCode(200) @ApiInput(linkSchema)
+  link(@Body() body: unknown, @Req() req: RequestContext) {
+    const p = req.principal;
+    if (!p.server || !p.installationId || req.headers.origin) throw new ForbiddenException('Richiesta del backend dell’app necessaria');
+    return this.service.link(p.installationId, body);
+  }
+  @Public() @Post('logout') @HttpCode(200) @ApiInput(logoutSchema)
+  logout(@Body() body: unknown) { return this.service.logout(body); }
 }
 
 @Controller('v1/applications') @ApiTags('Registrazione aperta (amministrazione)') @ApiBearerAuth() @Admin()
