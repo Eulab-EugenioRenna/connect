@@ -17,6 +17,8 @@ import {LINK_LIMIT_PER_HOUR,DEVICE_ROTATION_GRACE_SECONDS} from '../apps/api/src
 import {runOutbox} from '../dist/server/apps/runner/src/outbox.js';
 // @ts-ignore compilato da `tsc` prima dei test
 import {recordMessage} from '../dist/server/apps/runner/src/message-record.js';
+// @ts-ignore compilato da `tsc` prima dei test
+import {RegistrationCodeFilter} from '../dist/server/apps/runner/src/registration-ack.js';
 
 // Correzioni EUL-2250 (verdetto di EUL-2248, voci 3, 4, 5, 6, 7, 9, 10, 11, 13): un test per voce.
 const PHONE='+39 333 1234567',E164='+393331234567',RECIPIENT='393331234567@c.us',OPEN=['book.create','book.cancel','book.mine'];
@@ -195,6 +197,91 @@ test('Voce 9 · il documento operativo spiega la dipendenza da DATA_ENCRYPTION_K
  const section=doc.slice(doc.indexOf('## Chiave dei dati della registrazione aperta'));
  assert(section.length>200&&doc.includes('## Chiave dei dati della registrazione aperta'));
  for(const word of ['DATA_ENCRYPTION_KEY','phone_hash','phone_cipher','Backup','Perdita','Rotazione'])assert(section.includes(word),word);
+});
+
+const CODE_BODY='EULAB · il tuo codice di verifica è 123456\nVale 10 minuti. Non condividerlo con nessuno.';
+const insertCodeOutbox=(h:any,s:any,sessionId:string,o:{to:string,providerId?:string|null,state?:string,key?:string})=>h.store.query("INSERT INTO outbox(id,installation_id,session_id,idempotency_key,request_hash,payload,actor,authorization_cipher,state,provider_id,system_purpose) VALUES($1,$2,$3,$4,'h',$5,'open-registration:book','',$6,$7,$8)",[randomUUID(),s.installationId,sessionId,o.key??randomUUID(),JSON.stringify({kind:'text',to:o.to,text:'x'}),o.state??'sent',o.providerId??null,SYSTEM_PURPOSE]);
+
+test('Voce 3 · message.ack: il runner non emette l’ack di un codice di verifica (id con il numero), né per chiave né per id completo; gli altri messaggi sì',async()=>{
+ const h=await harness();try{
+ const s=await setup(h);const sessionId=randomUUID();
+ await h.store.query("INSERT INTO runners(id,capacity) VALUES('r1',5)");
+ await h.store.query("INSERT INTO wa_sessions(id,installation_id,runner_id,state) VALUES($1,$2,'r1','connected')",[sessionId,s.installationId]);
+ const emitted:any[]=[];
+ // lo stesso percorso di main.ts: se isCode è vero l'ack non va a events/deliveries/webhook/realtime
+ const onAck=async(filter:any,ack:any)=>{if(await filter.isCode(h.store,sessionId,ack))return;emitted.push(ack);};
+ // 1 · il messaggio del codice è visto dal telefono, poi arriva l'ack: id completo (oggetto) e chiave nuda
+ const f=new RegistrationCodeFilter();
+ f.note({id:{_serialized:`true_${RECIPIENT}_3EB0CODE0000000001`},fromMe:true,type:'chat',body:CODE_BODY});
+ await onAck(f,{id:{_serialized:`true_${RECIPIENT}_3EB0CODE0000000001`},ack:2,to:RECIPIENT});
+ await onAck(f,{id:'3EB0CODE0000000001',ack:3});
+ assert.equal(emitted.length,0,'nessun ack del codice');
+ // un messaggio ordinario (stesso numero) resta com’è
+ await onAck(f,{id:`true_${RECIPIENT}_3EB0PLAIN000000009`,ack:2});
+ assert.equal(emitted.length,1);
+ // 2 · dopo un riavvio la memoria è vuota: vale l'id dell'invio in outbox (anche per la chiave nuda)
+ await insertCodeOutbox(h,s,sessionId,{to:'[numero rimosso]',providerId:`true_${RECIPIENT}_3EB0CODE0000000002`});
+ const restarted=new RegistrationCodeFilter();
+ await onAck(restarted,{id:'3EB0CODE0000000002',ack:3});await onAck(restarted,{id:`true_${RECIPIENT}_3EB0CODE0000000002`,ack:1});
+ assert.equal(emitted.length,1);
+ // 3 · l'ack arriva prima che l'invio abbia registrato l'id: un codice in invio ora trattiene gli ack sconosciuti
+ await insertCodeOutbox(h,s,sessionId,{to:RECIPIENT,state:'sending'});
+ await onAck(new RegistrationCodeFilter(),{id:`true_${RECIPIENT}_3EB0CODE0000000003`,ack:1});
+ assert.equal(emitted.length,1);
+ await h.store.query("UPDATE outbox SET state='sent' WHERE state='sending'");
+ await onAck(new RegistrationCodeFilter(),{id:`true_${RECIPIENT}_3EB0PLAIN000000010`,ack:1});
+ assert.equal(emitted.length,2,'finito l’invio, gli altri ack tornano a passare');
+ // 4 · un errore del database non fa passare l'ack
+ await assert.rejects(new RegistrationCodeFilter().isCode({query:async()=>{throw new Error('db');}} as any,sessionId,{id:'3EB0CODE0000000004',ack:1}));
+ // un ack senza id non porta alcun messaggio
+ assert.equal(await new RegistrationCodeFilter().isCode(h.store,sessionId,{ack:1}),false);
+ // il runner usa davvero il filtro: ogni message.ack passa da isCode, e i messaggi visti dal telefono da note
+ const main=readFileSync(new URL('../apps/runner/src/main.ts',import.meta.url),'utf8');
+ assert.match(main,/onAck\([^\n]*codes\.isCode\(db,id,ack\)[^\n]*'message\.ack'/);assert.match(main,/onAnyMessage\(m=>\{codes\.note\(m\)/);
+ assert.equal((main.match(/'message\.ack'/g)||[]).length,1,'un solo punto emette message.ack');
+ // un messaggio ricevuto con lo stesso testo non è un nostro codice
+ const g=new RegistrationCodeFilter();g.note({id:'3EB0SPOOF000000005',fromMe:false,type:'chat',body:CODE_BODY});
+ assert.equal(await g.isCode(h.store,sessionId,{id:'3EB0SPOOF000000005',ack:1}),false);
+ }finally{await h.close();}
+});
+
+test('Voce 3 · message.ack: remove() cancella gli ack (e le deliveries) dei codici di quella persona e la chiave in outbox con il numero',async()=>{
+ const h=await harness();try{
+ const idp=fakeIdentityProvider(h);const s=await setup(h);await register(h,s,idp,'+39 340 1112223','Luca Bianchi');
+ const person=await register(h,s,idp);
+ const sessionId=randomUUID();await h.store.query("INSERT INTO runners(id,capacity) VALUES('r1',5)");
+ await h.store.query("INSERT INTO wa_sessions(id,installation_id,runner_id,state) VALUES($1,$2,'r1','connected')",[sessionId,s.installationId]);
+ const endpoint=randomUUID();await h.store.query("INSERT INTO webhook_endpoints(id,installation_id,url,secret_cipher) VALUES($1,$2,'https://hook.example/x','x')",[endpoint,s.installationId]);
+ const OTHER='393401112223@c.us';
+ // codice della persona (riga già ripulita, ma con l'id del provider), codice dell'altra persona, messaggio ordinario alla stessa persona
+ await insertCodeOutbox(h,s,sessionId,{to:'[numero rimosso]',providerId:`true_${RECIPIENT}_3EB0CODE0000000001`});
+ await insertCodeOutbox(h,s,sessionId,{to:'[numero rimosso]',providerId:`true_${OTHER}_3EB0CODE0000000002`});
+ const ack=async(id:string,extra:object={})=>{const e=randomUUID();await h.store.query("INSERT INTO events(id,installation_id,session_id,kind,payload) VALUES($1,$2,$3,'message.ack',$4)",[e,s.installationId,sessionId,JSON.stringify({id,ack:2,...extra})]);await h.store.query('INSERT INTO deliveries(id,event_id,endpoint_id) VALUES($1,$2,$3)',[randomUUID(),e,endpoint]);};
+ await ack(`true_${RECIPIENT}_3EB0CODE0000000001`);await ack('3EB0CODE0000000001',{to:RECIPIENT}); // ack del codice, completo e con la sola chiave + numero
+ await ack(`true_${OTHER}_3EB0CODE0000000002`);                                                      // codice dell'altra persona
+ await ack(`true_${RECIPIENT}_3EB0PLAIN000000009`);                                                  // messaggio ordinario, non è un codice
+ const removed=await h.request(`/v1/applications/book/open-registration/people/${person.subject}`,'DELETE');assert.equal(removed.status,200,JSON.stringify(removed.body));
+ const acks=(await h.store.query("SELECT payload->>'id' AS id FROM events WHERE kind='message.ack' ORDER BY 1")).map((r:any)=>r.id);
+ assert.deepEqual(acks,[`true_${OTHER}_3EB0CODE0000000002`,`true_${RECIPIENT}_3EB0PLAIN000000009`].sort(),'restano l’altra persona e il messaggio ordinario');
+ assert.equal((await h.store.query('SELECT count(*)::int n FROM deliveries'))[0].n,2);
+ const outboxIds=(await h.store.query('SELECT provider_id FROM outbox')).map((r:any)=>r.provider_id);
+ assert.deepEqual(outboxIds,[`true_${OTHER}_3EB0CODE0000000002`]);
+ }finally{await h.close();}
+});
+
+test('Voce 3 · i codici rimasti in coda oltre un’ora perdono il numero anche su verify, non solo al prossimo invio',async()=>{
+ const h=await harness();try{
+ const idp=fakeIdentityProvider(h);const s=await setup(h);const sessionId=randomUUID();
+ await h.store.query("INSERT INTO runners(id,capacity) VALUES('r1',5)");
+ await h.store.query("INSERT INTO wa_sessions(id,installation_id,runner_id,state) VALUES($1,$2,'r1','connected')",[sessionId,s.installationId]);
+ const r=await start(h,s,'+39 340 5550001');assert.equal(r.status,200,r.text);
+ await insertCodeOutbox(h,s,sessionId,{to:RECIPIENT,state:'queued'});await insertCodeOutbox(h,s,sessionId,{to:'393401112223@c.us',state:'queued'});
+ await h.store.query("UPDATE outbox SET created_at=now()-interval '2 hours' WHERE payload->>'to'=$1",[RECIPIENT]);
+ const bad=await h.injectRequest('/v1/open-registration/verify','POST',{challengeId:r.body.challengeId,code:'000000'},json);assert.equal(bad.status,400);
+ const rows=await h.store.query('SELECT payload->>\'to\' AS "to",created_at<now()-interval \'1 hour\' AS old FROM outbox');
+ assert.equal(rows.some((x:any)=>x.to===RECIPIENT),false,'la riga vecchia non tiene più il numero');
+ assert.equal(rows.some((x:any)=>x.to==='393401112223@c.us'),true,'quella recente resta com’è (può ancora partire)');void idp;
+ }finally{await h.close();}
 });
 
 test('Voce 10 · le sfide non completate si cancellano dopo poche ore, anche su verify',async()=>{

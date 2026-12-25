@@ -9,7 +9,7 @@ import { whatsappRecipient } from '../validation.js';
 import { codeHash, newCode, opaqueId, phoneHash, sameHash } from './crypto.js';
 import { ensureGuestRole, syncGuestPermissions } from './guest-role.js';
 import { maskPhone, normalizePhone } from './phone.js';
-import { SYSTEM_PURPOSE } from './providers.js';
+import { SYSTEM_PURPOSE, scrubStaleRegistrationCodes } from './providers.js';
 import { isReservedFunction } from './reserved-functions.js';
 import { PHONE_VERIFIER, type PhoneVerifier, createPhoneVerifier } from './verifier.js';
 
@@ -90,8 +90,10 @@ export class OpenRegistrationService {
     return { challengeId: id };
   }
 
-  private purgeChallenges(db: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) {
-    return db.query(`DELETE FROM open_challenges WHERE expires_at < now() - make_interval(hours => $1::int)`, [CHALLENGE_KEEP_HOURS]);
+  private async purgeChallenges(db: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) {
+    await db.query(`DELETE FROM open_challenges WHERE expires_at < now() - make_interval(hours => $1::int)`, [CHALLENGE_KEEP_HOURS]);
+    // I codici rimasti in coda non tengono il numero fino al prossimo invio: si ripuliscono anche qui.
+    await scrubStaleRegistrationCodes(db);
   }
 
   /** Installazione abilitata, registrazione accesa, funzioni apribili e licenza attiva: la stessa regola per `start`, `verify` e `resume`. */
@@ -316,7 +318,12 @@ export class OpenRegistrationService {
         const stale = `SELECT id FROM events WHERE kind='message.sent' AND payload->>'recipientId'=$1 AND payload->>'outboxId' IN (SELECT id::text FROM outbox WHERE system_purpose=$2)`;
         await tx.query(`DELETE FROM deliveries WHERE event_id IN (${stale})`, [recipient, SYSTEM_PURPOSE]);
         await tx.query(`DELETE FROM events WHERE id IN (${stale})`, [recipient, SYSTEM_PURPOSE]);
-        await tx.query(`DELETE FROM outbox WHERE system_purpose=$2 AND payload->>'to'=$1`, [recipient, SYSTEM_PURPOSE]);
+        // Gli ack di un codice portano l'id del messaggio `true_<numero>@c.us_<chiave>` (EUL-2253): si trovano con la chiave
+        // dell'invio, o con il numero e la chiave di un qualunque codice. Prima dell'outbox, che ne conserva la chiave.
+        const staleAck = `SELECT e.id FROM events e WHERE e.kind='message.ack' AND EXISTS (SELECT 1 FROM outbox o WHERE o.system_purpose=$2 AND o.provider_id IS NOT NULL AND length(substring(o.provider_id from '[^_]*$'))>=8 AND e.payload::text LIKE '%'||substring(o.provider_id from '[^_]*$')||'%' AND (o.payload->>'to'=$1 OR o.provider_id LIKE '%'||$1||'%' OR e.payload::text LIKE '%'||$1||'%'))`;
+        await tx.query(`DELETE FROM deliveries WHERE event_id IN (${staleAck})`, [recipient, SYSTEM_PURPOSE]);
+        await tx.query(`DELETE FROM events WHERE id IN (${staleAck})`, [recipient, SYSTEM_PURPOSE]);
+        await tx.query(`DELETE FROM outbox WHERE system_purpose=$2 AND (payload->>'to'=$1 OR provider_id LIKE '%'||$1||'%')`, [recipient, SYSTEM_PURPOSE]);
       }
       for (const table of ['open_devices', 'notifications', 'assignments', 'app_access_revocations', 'local_links', 'app_local_users', 'memberships', 'open_identities', 'identities'])
         await tx.query(`DELETE FROM ${table} WHERE subject=$1`, [subject]);

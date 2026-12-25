@@ -18,6 +18,7 @@ import {Authorization} from '../../api/src/authorization.js';
 import {required,redisOptions} from '../../api/src/config.js';
 import {OpenWaAdapter,WaClient} from './openwa.js';
 import {deliver,webhookEnvelope} from './webhooks.js';
+import {RegistrationCodeFilter} from './registration-ack.js';
 const db=new Database(),policy=new Authorization(db),redis=new Redis(required('REDIS_URL'));
 const bots=new WhatsAppBotService(db,policy),automations=new AutomationService(db,new IdentitiesService(db));
 const runner=required('RUNNER_ID');if(!/^[a-zA-Z0-9_-]{1,40}$/.test(runner))throw new Error('RUNNER_ID non valido');
@@ -25,6 +26,7 @@ const capacity=Number(process.env.RUNNER_CAPACITY||2);if(!Number.isInteger(capac
 const adapter=new OpenWaAdapter(),clients=new Map<string,WaClient>(),leases=new Map<string,string>(),starting=new Set<string>();
 const queue=new Queue(`wa-${runner}`,{connection:redisOptions()}),hooks=new Queue('webhooks',{connection:redisOptions()});
 let stopping=false,ticking=false;
+const codes=new RegistrationCodeFilter();
 const runnerToken=randomUUID();
 if(await redis.set(`runner-owner:${runner}`,runnerToken,'EX',20,'NX')!=='OK')throw new Error('RUNNER_ID già attivo');
 async function event(session:any,kind:string,payload:unknown){
@@ -58,13 +60,13 @@ async function start(id:string){
      return (await tx.query("UPDATE wa_sessions SET number=$2,archive_id=$3,state='connected',qr=null,link_code=null,sync_status='running',sync_count=0 WHERE id=$1 RETURNING *",[id,number,archive.id])).rows[0];
    });
    clients.set(id,client);session.bot_ready_at=Date.now();
-   await client.onAnyMessage(m=>{void record(session,m,true).catch(()=>console.error('Persistenza messaggio fallita',id));});
+   await client.onAnyMessage(m=>{codes.note(m);void record(session,m,true).catch(()=>console.error('Persistenza messaggio fallita',id));});
    await client.onInteractiveResponse(response=>{
     if(!['reply','list'].includes(response.type)||!response.id||!response.messageId)return;
     void record(session,{id:response.messageId,chatId:response.chatId,from:response.senderId,fromMe:false,type:'interactive_response',body:response.label||response.id,selectedButtonId:response.id,t:response.timestamp?(response.timestamp>1e12?response.timestamp/1000:response.timestamp):undefined},true).catch(()=>console.error('Risposta interattiva non persistita',id));
    });
    for(const [listener,kind]of [[client.onIncomingCall.bind(client),'call.incoming'],[client.onCallState.bind(client),'call.state']] as const)await listener(call=>{void event(session,kind,call).catch(()=>console.error('Evento chiamata non persistito',id));});
-   await client.onAck(ack=>{void event(session,'message.ack',ack).catch(()=>console.error('Persistenza ack fallita',id));});
+   await client.onAck(ack=>{void (async()=>{if(await codes.isCode(db,id,ack))return;await event(session,'message.ack',ack);})().catch(()=>console.error('Persistenza ack fallita',id));});
    await client.onStateChanged(state=>{void (async()=>{
      await event(session,'connection.state',{state});
      if(['UNPAIRED','UNPAIRED_IDLE','DISCONNECTED','TIMEOUT'].includes(state)){

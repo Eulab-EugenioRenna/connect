@@ -16,6 +16,10 @@ const NUMBER_REMOVED = '[numero rimosso]';
 /** Il messaggio è un nostro codice di verifica? Il runner non lo archivia né lo gira ai webhook (porterebbe numero e codice). */
 export const isRegistrationCodeText = (text: unknown) => typeof text === 'string' && text.startsWith(CODE_PREFIX);
 
+/** Codici rimasti in coda oltre un'ora (mai partiti, runner fermo): numero e testo sostituiti. Su `send` e su `verify`. */
+export const scrubStaleRegistrationCodes = (db: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => db.query(
+  `UPDATE outbox SET payload=jsonb_build_object('kind','text','to',$3::text,'text',$1::text) WHERE system_purpose=$2 AND created_at < now() - interval '1 hour' AND (payload->>'text' IS DISTINCT FROM $1::text OR payload->>'to' IS DISTINCT FROM $3::text)`, [REMOVED, SYSTEM_PURPOSE, NUMBER_REMOVED]);
+
 /**
  * WhatsApp dalla sessione Connect già collegata (nessun costo per messaggio). Il codice entra nella coda `outbox`
  * come invio di sistema: il runner lo autorizza solo se la registrazione aperta dell'app è accesa e il codice non è scaduto,
@@ -24,8 +28,7 @@ export const isRegistrationCodeText = (text: unknown) => typeof text === 'string
 export class WhatsAppVerifier implements PhoneVerifier {
   constructor(private readonly db: Database, private readonly sessionId: string) {}
   async send(e164: string, code: string, ctx: { appId: string }) {
-    await this.db.query(
-      `UPDATE outbox SET payload=jsonb_build_object('kind','text','to',$3::text,'text',$1::text) WHERE system_purpose=$2 AND created_at < now() - interval '1 hour' AND (payload->>'text' IS DISTINCT FROM $1::text OR payload->>'to' IS DISTINCT FROM $3::text)`, [REMOVED, SYSTEM_PURPOSE, NUMBER_REMOVED]);
+    await scrubStaleRegistrationCodes(this.db);
     const [session] = await this.db.query(
       `SELECT s.id,s.installation_id FROM wa_sessions s JOIN installations i ON i.id=s.installation_id WHERE s.id=$1 AND s.state='connected' AND s.closed_at IS NULL AND NOT s.delete_requested AND i.enabled`, [this.sessionId]);
     if (!session) throw new Error('Sessione WhatsApp di Connect non collegata');
