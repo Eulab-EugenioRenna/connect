@@ -156,7 +156,7 @@ Da inserire, adattato, nell'informativa privacy dell'app (titolare: il cliente, 
 > **Registrazione con il telefono.** Per prenotare ci chiedi il tuo nome e il numero di telefono. Il numero serve solo a verificare che sia tuo: ti mandiamo un codice di 6 cifre via WhatsApp o SMS, valido 10 minuti. Non c'è nessuna password. Il numero è conservato cifrato e non viene mai mostrato all'app in chiaro; l'app riceve solo il tuo nome e un identificativo che non permette di risalire al numero. Chi gestisce le prenotazioni vede il numero parzialmente nascosto (+39•••••••567).
 > **Il messaggio con il codice** parte da un numero WhatsApp di EULAB e resta nella cronologia di quella conversazione sul telefono di chi gestisce il servizio, oltre che sul tuo; il codice scade dopo 10 minuti e si usa una sola volta. Se non completi la verifica, nome e numero inseriti sono cancellati dopo poche ore.
 > **Questo dispositivo.** Dopo la verifica il browser ricorda il dispositivo per 180 giorni, rinnovati a ogni accesso, così non devi rifare il codice. Puoi uscire in qualsiasi momento («Esci da questo dispositivo») e il ricordo viene cancellato; cambiando telefono o browser basta rifare nome, numero e codice.
-> **Conservazione e cancellazione.** Teniamo nome e numero finché hai l'accesso. Puoi chiedere la cancellazione al titolare: l'identità, il numero e i dispositivi collegati vengono eliminati e non si recuperano. Gli eventuali messaggi già presenti sul telefono di WhatsApp restano nella cronologia di quel telefono finché chi lo gestisce non li elimina. Registriamo solo che un codice è stato richiesto (data e un identificativo abbreviato e non reversibile), per prevenire abusi.
+> **Conservazione e cancellazione.** Teniamo nome e numero finché usi l'app e, se per 12 mesi (valore del pannello di ogni app) non entri più, li cancelliamo da soli. Puoi cancellarli subito, in un tocco, da «Cancella i miei dati»: l'identità, il numero e i dispositivi collegati vengono eliminati e non si recuperano. Anche chi gestisce il servizio può cancellarti su tua richiesta. Il registro tecnico degli accessi si cancella dopo 90 giorni. Gli eventuali messaggi già presenti sul telefono di WhatsApp restano nella cronologia di quel telefono finché chi lo gestisce non li elimina. Registriamo solo che un codice è stato richiesto (data e un identificativo abbreviato e non reversibile), per prevenire abusi.
 
 ## Limiti noti
 - Il tempo con WhatsApp reale e con SMS reale non è misurato (nessun invio reale senza l'ok di Eugenio).
@@ -167,3 +167,22 @@ Da inserire, adattato, nell'informativa privacy dell'app (titolare: il cliente, 
 
 ## Isolamento dell'Ospite (EUL-2249)
 Un'identità con riga in `open_identities` raggiunge **solo** gli endpoint marcati `@OpenAllowed()`; tutti gli altri rispondono 403 (a prova di endpoint nuovi: se non è marcato, l'Ospite non c'è). Oggi sono tre più uno: `GET /v1/access`, `GET /v1/context`, `POST /v1/authorize` e `GET /v1/me` (solo la sua app, nessuna email). Squadra (`/v1/team/*`), WhatsApp personale (`/v1/me/whatsapp*`), sicurezza account (`/v1/security/me/*`, `/v1/security/devices/*`), sessioni, notifiche, WhatsApp dell'installazione, `users.read` e le automazioni restano chiusi. Le funzioni di amministrazione (`team.*`, `admin.*`, `users.*`, `whatsapp.*`, `billing.*`, `automation.*`, `security.*`, `eulab-*`, `*.manage`, `*.admin`) non si possono scegliere tra le apribili (`PUT /v1/applications/:id/open-registration` risponde 400) e a runtime non valgono comunque. Prova: `tests/open-registration-isolation.test.ts`.
+
+
+## Conservazione e cancellazione automatica (EUL-2353)
+
+Pulizia periodica (`OpenRegistrationService.sweep`, ogni 10 minuti dall'API; nei test riceve un orologio simulato). Prova: `tests/open-registration-retention.test.ts`.
+
+| Dato | Quanto resta | Come si cancella |
+|---|---|---|
+| Sfida non completata (nome, numero cifrato) | 10 min di codice + 3 ore | pulizia periodica (prima solo a `start`/`verify`) |
+| Codice rimasto in coda (numero e testo) | 1 ora | pulizia periodica e a `start`/`verify` |
+| Token del dispositivo | 180 giorni dall'ultimo uso; a ogni `resume` cambia e il vecchio vale 5 minuti | pulizia periodica toglie scaduti (1 ora dopo) e revocati (1 giorno dopo) |
+| Identità, numero, dispositivi | fino a **N mesi senza accessi** (`retentionMonths`, pannello EULAB Admin → app → Registrazione aperta; default 12, da 1 a 120) | cancellazione automatica; subito con «Cancella i miei dati» (`POST /v1/open-registration/forget` col token del dispositivo) o dall'admin |
+| Registro delle richieste di codice (`open_send_log`) | 3 giorni | pulizia periodica; subito alla cancellazione della persona |
+| Iscrizioni e accessi nel registro tecnico (`audit`) | 90 giorni; subito alla cancellazione della persona | pulizia periodica |
+| Ricerche dei nomi dell'amministrazione (`open_registration.people.view`: chi, cosa ha cercato, quanti nomi ha visto) | 1 anno | pulizia periodica |
+| Righe di cancellazione (`open_registration.delete*`: identificativo opaco e motivo) | senza scadenza | restano come prova |
+| **Backup del database** | gli ultimi `CONNECT_BACKUP_KEEP` (3), ruotati solo quando se ne fa uno nuovo | **non automatica**: vedi sotto |
+
+**Backup.** `deploy/scripts/backup.sh` ne conserva tre e ne toglie uno solo quando ne nasce uno nuovo, cioè a ogni deploy. Una persona cancellata resta quindi nei backup finché non sono ruotati, e senza deploy il tempo non ha limite. Se si ripristina un backup, le cancellazioni fatte dopo la sua data si perdono: servirebbe un elenco delle cancellazioni fuori dal database da ripassare dopo il ripristino, che oggi non esiste. Un limite di età dei backup va deciso con una carta.

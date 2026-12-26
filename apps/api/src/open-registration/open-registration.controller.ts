@@ -24,6 +24,9 @@ export class OpenRegistrationController {
   }
   @Public() @Post('logout') @HttpCode(200) @ApiInput(logoutSchema)
   logout(@Body() body: unknown) { return this.service.logout(body); }
+  /** «Cancella i miei dati»: identità, numero e dispositivi della persona che lo chiede. Non si torna indietro. */
+  @Public() @Post('forget') @HttpCode(200) @ApiInput(logoutSchema)
+  forget(@Body() body: unknown) { return this.service.forget(body); }
 }
 
 @Controller('v1/applications') @ApiTags('Registrazione aperta (amministrazione)') @ApiBearerAuth() @Admin()
@@ -31,7 +34,7 @@ export class OpenRegistrationAdminController {
   constructor(private readonly service: OpenRegistrationService) {}
   @Get(':id/open-registration') config(@Param('id') id: string) { return this.service.getConfig(id); }
   @Put(':id/open-registration') @ApiInput(configSchema) save(@Param('id') id: string, @Body() body: unknown, @Req() req: RequestContext) { return this.service.putConfig(id, body, req.principal.subject!); }
-  @Get(':id/open-registration/people') people(@Param('id') id: string, @Query() query: any) { return this.service.people(id, query ?? {}); }
+  @Get(':id/open-registration/people') people(@Param('id') id: string, @Query() query: any, @Req() req: RequestContext) { return this.service.people(id, query ?? {}, req.principal.subject!); }
   @Put(':id/open-registration/people/:subject') @ApiInput(blockSchema) block(@Param('id') id: string, @Param('subject') subject: string, @Body() body: unknown, @Req() req: RequestContext) { return this.service.setBlocked(id, subject, body, req.principal.subject!); }
   @Delete(':id/open-registration/people/:subject') remove(@Param('id') id: string, @Param('subject') subject: string, @Req() req: RequestContext) { return this.service.remove(id, subject, req.principal.subject!); }
 }

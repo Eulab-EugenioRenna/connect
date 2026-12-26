@@ -23,3 +23,11 @@ test('Registrazione aperta (web): scelta delle funzioni senza doppioni',()=>{
  assert.deepEqual(toggleFunction([],'a',true),['a']);assert.deepEqual(toggleFunction(['a'],'a',true),['a']);
  assert.deepEqual(toggleFunction(['a','b'],'a',false),['b']);assert.deepEqual(toggleFunction(['a'],'z',false),['a']);
 });
+
+test('Registrazione aperta (web): mesi di conservazione da 1 a 120, inviati solo se la configurazione li porta',()=>{
+ const c={...config,retentionMonths:12};const d=toDraft(c);
+ assert.equal(d.retentionMonths,'12');assert.equal(sameDraft(d,toDraft(c)),true);assert.equal(sameDraft({...d,retentionMonths:'6'},d),false);
+ assert.equal((draftBody({...d,retentionMonths:'6'}) as any).retentionMonths,6);
+ for(const bad of ['','0','121','1.5','x'])assert.match((draftBody({...d,retentionMonths:bad}) as any).error,/mesi/i);
+ assert.equal('retentionMonths' in (draftBody(toDraft(config)) as any),false);
+});

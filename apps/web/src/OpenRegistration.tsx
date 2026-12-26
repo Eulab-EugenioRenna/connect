@@ -51,6 +51,7 @@ export function OpenRegistration({sdk,appId}:{sdk:ConnectBrowser;appId:string}){
    {draft.functions.some(k=>!config.available.some(f=>f.key===k))&&<p className="small muted mt">Alcune funzioni scelte non sono più attive nell’app: togliendole al salvataggio spariscono dalla lista.</p>}
   </fieldset>
   <label className="field">Tetto giornaliero di invii del codice<input aria-label="Tetto giornaliero di invii" inputMode="numeric" value={draft.dailyCap} disabled={busy} onChange={e=>setDraft({...draft,dailyCap:e.target.value})}/></label>
+  {draft.retentionMonths!==undefined&&<label className="field">Cancellazione dei dati inattivi (mesi senza accessi)<input aria-label="Mesi senza accessi prima della cancellazione" inputMode="numeric" value={draft.retentionMonths} disabled={busy} onChange={e=>setDraft({...draft,retentionMonths:e.target.value})}/><span className="small muted">Dopo questi mesi senza accessi identità, numero e dispositivi si cancellano da soli.</span></label>}
   <div className="row"><button className="btn primary" disabled={busy||!dirty} onClick={()=>void save()}>{busy?'Salvataggio…':'Salva'}</button></div>
   {notice&&<div className="notice" role="status">{notice}</div>}{error&&<div className="error" role="alert">{error}</div>}
   <div>

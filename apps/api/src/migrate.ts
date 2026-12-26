@@ -108,6 +108,10 @@ try {
       await db.query(await readFile('infra/postgres/025-registrazione-aperta-limiti.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('025')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='026'")).rowCount) {
+      await db.query(await readFile('infra/postgres/026-registrazione-aperta-conservazione.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('026')");
+    }
   });
-  console.log('Migrazioni 001–025 verificate');
+  console.log('Migrazioni 001–026 verificate');
 } finally { await database.onModuleDestroy(); }

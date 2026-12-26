@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { OnApplicationBootstrap, OnModuleDestroy, BadRequestException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Database, audit } from '../database.js';
@@ -21,6 +21,14 @@ export const CHALLENGE_KEEP_HOURS = 3;
 /** Dopo un `resume` il vecchio token del dispositivo vale ancora poco (due schede aperte insieme); poi solo il nuovo. */
 export const DEVICE_ROTATION_GRACE_SECONDS = 300;
 export const LINK_LIMIT_PER_HOUR = 20;
+/** Mesi senza accessi dopo i quali la persona si cancella da sola, se il pannello non dice altro (EUL-2353). */
+export const RETENTION_DEFAULT_MONTHS = 12;
+/** Accessi e iscrizioni nel registro tecnico: dopo 90 giorni si cancellano (restano le cancellazioni). */
+export const AUDIT_KEEP_DAYS = 90;
+/** Registro delle ricerche dei nomi fatte dall'amministrazione: un anno. */
+export const ACCESS_LOG_KEEP_DAYS = 365;
+/** Ogni quanto gira la pulizia periodica. */
+export const SWEEP_EVERY_MS = 10 * 60_000;
 
 /**
  * Punto di aggancio per i limiti di EUL-2215 (`limits.ts`: per numero, IP, app, giorno, prefissi a pagamento, registro eventi).
@@ -37,14 +45,15 @@ export const verifySchema = z.object({ challengeId: uuid, code: z.string().regex
 export const resumeSchema = z.object({ deviceToken: z.string().min(20).max(200) }).strict();
 export const logoutSchema = resumeSchema;
 export const linkSchema = z.object({ phones: z.array(z.string().min(5).max(40)).min(1).max(200) }).strict();
-export const configSchema = z.object({ enabled: z.boolean(), functions: z.array(key).max(200), dailyCap: z.number().int().min(0).max(100000) }).strict();
+export const configSchema = z.object({ enabled: z.boolean(), functions: z.array(key).max(200), dailyCap: z.number().int().min(0).max(100000), retentionMonths: z.number().int().min(1).max(120).optional() }).strict();
 export const blockSchema = z.object({ blocked: z.boolean() }).strict();
 
 const INVALID = 'Codice non valido o scaduto';
 const INACTIVE = 'Registrazione aperta non attiva per questa app';
 
 @Injectable()
-export class OpenRegistrationService {
+export class OpenRegistrationService implements OnApplicationBootstrap, OnModuleDestroy {
+  private timer?: ReturnType<typeof setInterval>;
   verifier: PhoneVerifier | null;
   guard: OpenRegistrationGuard | null;
   constructor(
@@ -53,6 +62,42 @@ export class OpenRegistrationService {
     @Optional() @Inject(PHONE_VERIFIER) verifier?: PhoneVerifier | null,
     @Optional() @Inject(OPEN_REGISTRATION_GUARD) guard?: OpenRegistrationGuard | null,
   ) { this.verifier = verifier === undefined ? createPhoneVerifier(process.env, { db }) : verifier; this.guard = guard ?? null; }
+
+  /** Pulizia a tempo: gira da sola, non aspetta un `start` o un riavvio. Ogni errore resta nel registro e non ferma il servizio. */
+  onApplicationBootstrap() {
+    const run = () => void this.sweep().catch(e => console.error(JSON.stringify({ component: 'open-registration', message: 'sweep_failed', error: (e as Error).message })));
+    this.timer = setInterval(run, SWEEP_EVERY_MS); this.timer.unref();
+  }
+  onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
+
+  /**
+   * Pulizia periodica (EUL-2353). `at` è l'orologio: nei test si passa un istante simulato, in produzione è adesso.
+   * - sfide mai completate (nome e numero cifrato): cancellate `CHALLENGE_KEEP_HOURS` ore dopo la scadenza del codice;
+   * - codici rimasti in coda: numero e testo sostituiti dopo un'ora;
+   * - token di dispositivo scaduti o revocati;
+   * - persone senza accessi da più dei mesi scelti per l'app: identità, numero, dispositivi e righe collegate;
+   * - iscrizioni e accessi nel registro tecnico oltre 90 giorni; ricerche dei nomi oltre un anno.
+   */
+  async sweep(at: Date = new Date()) {
+    const out = { challenges: 0, devices: 0, audit: 0, sendLog: 0, inactive: 0, errors: 0 };
+    const gone = (rows: unknown[]) => rows.length;
+    out.challenges = gone(await this.db.query(`DELETE FROM open_challenges WHERE expires_at < $2::timestamptz - make_interval(hours => $1::int) RETURNING 1`, [CHALLENGE_KEEP_HOURS, at]));
+    await scrubStaleRegistrationCodes(this.db, at);
+    out.devices = gone(await this.db.query(
+      `DELETE FROM open_devices WHERE expires_at < $1::timestamptz - interval '1 hour' OR revoked_at < $1::timestamptz - interval '1 day' RETURNING 1`, [at]));
+    out.audit = gone(await this.db.query(
+      `DELETE FROM audit WHERE (action IN ('open_registration.signin','open_registration.create') AND created_at < $1::timestamptz - make_interval(days => $2::int))
+          OR (action='open_registration.people.view' AND created_at < $1::timestamptz - make_interval(days => $3::int)) RETURNING 1`, [at, AUDIT_KEEP_DAYS, ACCESS_LOG_KEEP_DAYS]));
+    out.sendLog = gone(await this.db.query(`DELETE FROM open_send_log WHERE created_at < $1::timestamptz - interval '3 days' RETURNING 1`, [at]));
+    const inactive = await this.db.query(
+      `SELECT oi.subject,oi.app_id FROM open_identities oi JOIN applications a ON a.id=oi.app_id
+       WHERE COALESCE(oi.last_seen_at,oi.created_at) < $1::timestamptz - make_interval(months => a.open_registration_retention_months)`, [at]);
+    for (const p of inactive) {
+      try { await this.erase(p.app_id, p.subject, 'open-registration:retention', 'inactive'); out.inactive++; }
+      catch (e) { out.errors++; console.error(JSON.stringify({ component: 'open-registration', message: 'retention_erase_failed', subject: p.subject, error: (e as Error).message })); }
+    }
+    return out;
+  }
 
   private async target(appId: string, installationId: string) {
     const [row] = await this.db.query(
@@ -90,10 +135,10 @@ export class OpenRegistrationService {
     return { challengeId: id };
   }
 
-  private async purgeChallenges(db: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) {
-    await db.query(`DELETE FROM open_challenges WHERE expires_at < now() - make_interval(hours => $1::int)`, [CHALLENGE_KEEP_HOURS]);
+  private async purgeChallenges(db: { query: (sql: string, params?: unknown[]) => Promise<unknown> }, at: Date = new Date()) {
+    await db.query(`DELETE FROM open_challenges WHERE expires_at < $2::timestamptz - make_interval(hours => $1::int)`, [CHALLENGE_KEEP_HOURS, at]);
     // I codici rimasti in coda non tengono il numero fino al prossimo invio: si ripuliscono anche qui.
-    await scrubStaleRegistrationCodes(db);
+    await scrubStaleRegistrationCodes(db, at);
   }
 
   /** Installazione abilitata, registrazione accesa, funzioni apribili e licenza attiva: la stessa regola per `start`, `verify` e `resume`. */
@@ -233,7 +278,7 @@ export class OpenRegistrationService {
   // ---- Amministrazione (solo EULAB Admin) ----
 
   private async app(id: string) {
-    const [a] = await this.db.query('SELECT id,open_registration,open_registration_functions,open_registration_daily_cap FROM applications WHERE id=$1', [id]);
+    const [a] = await this.db.query('SELECT id,open_registration,open_registration_functions,open_registration_daily_cap,open_registration_retention_months FROM applications WHERE id=$1', [id]);
     if (!a) throw new NotFoundException('App non trovata');
     return a;
   }
@@ -242,7 +287,7 @@ export class OpenRegistrationService {
     parse(key, appId);
     const a = await this.app(appId);
     const available = await this.db.query(`SELECT p.key,p.name FROM permissions p JOIN features f ON f.app_id=p.app_id AND f.key=p.feature_key WHERE p.app_id=$1 AND p.active AND f.active ORDER BY p.name,p.key`, [appId]);
-    return { appId, enabled: a.open_registration, functions: a.open_registration_functions as string[], dailyCap: a.open_registration_daily_cap, available };
+    return { appId, enabled: a.open_registration, functions: a.open_registration_functions as string[], dailyCap: a.open_registration_daily_cap, retentionMonths: a.open_registration_retention_months as number, available };
   }
 
   async putConfig(appId: string, body: unknown, actor: string) {
@@ -257,15 +302,15 @@ export class OpenRegistrationService {
       const valid = (await tx.query(`SELECT p.key FROM permissions p JOIN features f ON f.app_id=p.app_id AND f.key=p.feature_key WHERE p.app_id=$1 AND p.active AND f.active AND p.key IN (SELECT jsonb_array_elements_text($2::jsonb))`, [appId, JSON.stringify(functions)])).rows.map(r => r.key);
       const unknown = functions.filter(f => !valid.includes(f));
       if (unknown.length) throw new BadRequestException('Funzioni non apribili per questa app: ' + unknown.join(', '));
-      await tx.query('UPDATE applications SET open_registration=$2,open_registration_functions=$3::jsonb,open_registration_daily_cap=$4 WHERE id=$1', [appId, b.enabled, JSON.stringify(functions), b.dailyCap]);
+      await tx.query('UPDATE applications SET open_registration=$2,open_registration_functions=$3::jsonb,open_registration_daily_cap=$4,open_registration_retention_months=COALESCE($5::int,open_registration_retention_months) WHERE id=$1', [appId, b.enabled, JSON.stringify(functions), b.dailyCap, b.retentionMonths ?? null]);
       // I ruoli Ospite già creati seguono subito la nuova scelta.
       for (const role of (await tx.query('SELECT id FROM roles WHERE app_id=$1 AND open_guest', [appId])).rows) await syncGuestPermissions(tx, role.id, appId, functions);
-      await audit(tx as any, actor, 'open_registration.config', appId, { enabled: b.enabled, functions, dailyCap: b.dailyCap });
+      await audit(tx as any, actor, 'open_registration.config', appId, { enabled: b.enabled, functions, dailyCap: b.dailyCap, retentionMonths: b.retentionMonths ?? null });
     });
     return this.getConfig(appId);
   }
 
-  async people(appId: string, query: { installationId?: string; search?: string; page?: number }) {
+  async people(appId: string, query: { installationId?: string; search?: string; page?: number }, actor: string) {
     parse(key, appId);
     await this.app(appId);
     const q = parse(z.object({ installationId: uuid.optional(), search: z.string().max(100).default(''), page: z.coerce.number().int().min(1).max(100000).default(1) }).strict(), query);
@@ -277,6 +322,8 @@ export class OpenRegistrationService {
         ${from} ORDER BY lower(u.display_name),oi.subject LIMIT 50 OFFSET $4`, [...args, (q.page - 1) * 50]),
       this.db.query(`SELECT count(*)::int AS total ${from}`, args),
     ]);
+    // Registro degli accessi ai nomi: chi ha cercato cosa e quanti nomi ha visto (mai i nomi né i numeri).
+    await this.db.transaction(tx => audit(tx as any, actor, 'open_registration.people.view', appId, { search: q.search, page: q.page, installationId: q.installationId ?? null, shown: rows.length, total: count[0].total }));
     return { items: rows.map(({ phone_cipher, ...r }: any) => ({ ...r, phoneMasked: maskPhone(unseal(phone_cipher)) })), total: count[0].total, page: q.page };
   }
 
@@ -305,15 +352,26 @@ export class OpenRegistrationService {
   }
 
   /** Cancella identità e numero: dal provider, da Connect e dalle sfide pendenti. Non si torna indietro. */
-  async remove(appId: string, subject: string, actor: string) {
+  async remove(appId: string, subject: string, actor: string) { return this.erase(appId, subject, actor, 'admin'); }
+
+  /** «Cancella i miei dati»: la persona, dal suo dispositivo, toglie identità, numero e dispositivi. Risponde 401 se il token non vale. */
+  async forget(body: unknown) {
+    const b = parse(logoutSchema, body);
+    const d = (await this.db.query('SELECT subject,app_id FROM open_devices WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now()', [hash(b.deviceToken)]))[0];
+    if (!d) throw new UnauthorizedException('Dispositivo non riconosciuto');
+    return this.erase(d.app_id, d.subject, 'open-registration:self', 'self');
+  }
+
+  private async erase(appId: string, subject: string, actor: string, reason: 'admin' | 'self' | 'inactive') {
     const p = await this.person(appId, subject);
-    await this.db.transaction(tx => audit(tx as any, actor, 'open_registration.delete.requested', subject, { appId }));
+    await this.db.transaction(tx => audit(tx as any, actor, 'open_registration.delete.requested', subject, { appId, reason }));
     await this.identities.removeOpenUser(subject);
     // Numero nel formato dell'invio WhatsApp: serve per trovare invii, eventi e consegne rimasti da prima della sostituzione immediata.
     let recipient: string | null = null;
     try { recipient = whatsappRecipient(unseal(p.phone_cipher)); } catch { recipient = null; }
     await this.db.transaction(async tx => {
       await tx.query('DELETE FROM open_challenges WHERE app_id=$1 AND phone_hash=$2', [appId, p.phone_hash]);
+      await tx.query('DELETE FROM open_send_log WHERE app_id=$1 AND phone_hash=$2', [appId, p.phone_hash]);
       if (recipient) {
         const stale = `SELECT id FROM events WHERE kind='message.sent' AND payload->>'recipientId'=$1 AND payload->>'outboxId' IN (SELECT id::text FROM outbox WHERE system_purpose=$2)`;
         await tx.query(`DELETE FROM deliveries WHERE event_id IN (${stale})`, [recipient, SYSTEM_PURPOSE]);
@@ -327,7 +385,9 @@ export class OpenRegistrationService {
       }
       for (const table of ['open_devices', 'notifications', 'assignments', 'app_access_revocations', 'local_links', 'app_local_users', 'memberships', 'open_identities', 'identities'])
         await tx.query(`DELETE FROM ${table} WHERE subject=$1`, [subject]);
-      await audit(tx as any, actor, 'open_registration.delete', subject, { appId });
+      // Il registro tecnico non deve ricordare che la persona usava l'app: restano solo le righe di cancellazione.
+      await tx.query(`DELETE FROM audit WHERE target=$1 AND action LIKE 'open_registration.%' AND action NOT LIKE 'open_registration.delete%'`, [subject]);
+      await audit(tx as any, actor, 'open_registration.delete', subject, { appId, reason });
     });
     return { removed: true };
   }

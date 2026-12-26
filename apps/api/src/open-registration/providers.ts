@@ -17,8 +17,8 @@ const NUMBER_REMOVED = '[numero rimosso]';
 export const isRegistrationCodeText = (text: unknown) => typeof text === 'string' && text.startsWith(CODE_PREFIX);
 
 /** Codici rimasti in coda oltre un'ora (mai partiti, runner fermo): numero e testo sostituiti. Su `send` e su `verify`. */
-export const scrubStaleRegistrationCodes = (db: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => db.query(
-  `UPDATE outbox SET payload=jsonb_build_object('kind','text','to',$3::text,'text',$1::text) WHERE system_purpose=$2 AND created_at < now() - interval '1 hour' AND (payload->>'text' IS DISTINCT FROM $1::text OR payload->>'to' IS DISTINCT FROM $3::text)`, [REMOVED, SYSTEM_PURPOSE, NUMBER_REMOVED]);
+export const scrubStaleRegistrationCodes = (db: { query: (sql: string, params?: unknown[]) => Promise<unknown> }, at: Date = new Date()) => db.query(
+  `UPDATE outbox SET payload=jsonb_build_object('kind','text','to',$3::text,'text',$1::text) WHERE system_purpose=$2 AND created_at < $4::timestamptz - interval '1 hour' AND (payload->>'text' IS DISTINCT FROM $1::text OR payload->>'to' IS DISTINCT FROM $3::text)`, [REMOVED, SYSTEM_PURPOSE, NUMBER_REMOVED, at]);
 
 /**
  * WhatsApp dalla sessione Connect già collegata (nessun costo per messaggio). Il codice entra nella coda `outbox`
