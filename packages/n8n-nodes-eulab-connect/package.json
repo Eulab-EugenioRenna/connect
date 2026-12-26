@@ -1,0 +1,61 @@
+{
+	"name": "n8n-nodes-eulab-connect",
+	"version": "0.1.0",
+	"description": "n8n community nodes for EULAB Connect: receive WhatsApp events and send messages from your workflows.",
+	"license": "MIT",
+	"homepage": "https://github.com/Eulab-EugenioRenna/connect/tree/main/packages/n8n-nodes-eulab-connect",
+	"keywords": [
+		"n8n-community-node-package",
+		"n8n",
+		"eulab",
+		"eulab-connect",
+		"whatsapp"
+	],
+	"author": {
+		"name": "EULAB",
+		"email": "eulabconsult@gmail.com"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Eulab-EugenioRenna/connect.git",
+		"directory": "packages/n8n-nodes-eulab-connect"
+	},
+	"engines": {
+		"node": ">=20.15"
+	},
+	"scripts": {
+		"build": "n8n-node build",
+		"build:watch": "tsc --watch",
+		"dev": "n8n-node dev",
+		"lint": "n8n-node lint",
+		"lint:fix": "n8n-node lint --fix",
+		"test": "tsc -p tsconfig.test.json && node --test --test-concurrency=2 .test-build/test/*.test.js",
+		"release": "n8n-node release",
+		"prepublishOnly": "n8n-node prerelease"
+	},
+	"files": [
+		"dist"
+	],
+	"n8n": {
+		"n8nNodesApiVersion": 1,
+		"strict": true,
+		"credentials": [
+			"dist/credentials/EulabConnectApi.credentials.js"
+		],
+		"nodes": [
+			"dist/nodes/EulabConnectTrigger/EulabConnectTrigger.node.js",
+			"dist/nodes/EulabConnect/EulabConnect.node.js"
+		]
+	},
+	"devDependencies": {
+		"@n8n/node-cli": "*",
+		"@types/node": "^22.0.0",
+		"eslint": "9.32.0",
+		"prettier": "3.6.2",
+		"release-it": "^21.1.0",
+		"typescript": "5.9.2"
+	},
+	"peerDependencies": {
+		"n8n-workflow": "*"
+	}
+}

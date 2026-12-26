@@ -1,0 +1,127 @@
+/**
+ * Tipi del contratto `/v1/n8n` (specifica EUL-2358, §7).
+ *
+ * Il contratto è una bozza che i figli 1-3 rendono definitiva: i campi qui sotto sono quelli
+ * che il pacchetto usa davvero; il client ignora i campi in più e non si rompe se ne arrivano di nuovi.
+ * Nessuna dipendenza runtime: i tipi riflettono (senza importarli) quelli di `@eulab/connect`.
+ */
+
+/** Ambiti (scope) della credenziale dedicata alla connessione. */
+export type N8nScope = 'n8n.events' | 'n8n.send' | 'n8n.verify' | 'n8n.read';
+
+/** Contenuto della «stringa di connessione» generata una volta sola dall'admin di Connect. */
+export interface ConnectionCredentials {
+	/** Base URL di Connect, senza barra finale e senza `/v1/n8n`. */
+	apiUrl: string;
+	connectionId: string;
+	secret: string;
+}
+
+/** `GET /v1/n8n/me` */
+export interface N8nMe {
+	connectionId: string;
+	installationId: string;
+	archiveId: string | null;
+	/** Numero WhatsApp legato alla connessione, se noto. */
+	archiveNumber?: string | null;
+	scopes: N8nScope[];
+	/** ISO 8601; `null` se la connessione non scade. */
+	expiresAt: string | null;
+	createdBy?: string | null;
+}
+
+/** `GET /v1/n8n/sessions` */
+export interface N8nSession {
+	id: string;
+	label?: string | null;
+	number?: string | null;
+	state: string;
+}
+export interface N8nSessionList {
+	sessions: N8nSession[];
+}
+
+/** Eventi che il Trigger può sottoscrivere. */
+export type N8nEventKind =
+	| 'message.received'
+	| 'message.interactive_response'
+	| 'message.sent'
+	| 'message.ack'
+	| 'bot.step'
+	| 'bot.completed'
+	| 'session.state';
+
+/** `POST /v1/n8n/subscriptions` */
+export interface N8nSubscriptionInput {
+	url: string;
+	events: N8nEventKind[];
+	archiveId?: string;
+}
+/** Risposta di creazione: il `secret` di firma si vede solo qui. */
+export interface N8nSubscriptionCreated {
+	id: string;
+	secret: string;
+}
+/** `GET /v1/n8n/subscriptions/:id` */
+export interface N8nSubscription {
+	id: string;
+	url: string;
+	events: N8nEventKind[];
+	archiveId?: string | null;
+	enabled: boolean;
+	createdAt?: string;
+}
+
+/** Busta firmata di un evento (stessa del webhook esistente di Connect). */
+export interface N8nEvent<T = unknown> {
+	id: string;
+	installationId: string;
+	sessionId: string;
+	kind: string;
+	createdAt: string;
+	payload: T;
+}
+/** `GET /v1/n8n/events?after=&limit=` (polling opzionale). */
+export interface N8nEventPage {
+	events: N8nEvent[];
+	/** Cursore da passare come `after` alla chiamata successiva. */
+	cursor: string | null;
+}
+
+/** `POST /v1/n8n/messages` */
+export interface N8nSendMessageInput {
+	sessionId?: string;
+	/** Destinatario: id chat o numero. */
+	chatId: string;
+	text: string;
+}
+export type N8nMessageState = 'queued' | 'sending' | 'sent' | 'failed' | 'uncertain' | 'cancelled';
+/** Stesso esito dell'outbox di Connect. */
+export interface N8nMessageStatus {
+	id: string;
+	sessionId: string;
+	state: N8nMessageState;
+	providerId: string | null;
+	error: string | null;
+	createdAt: string;
+}
+/** `POST /v1/n8n/messages/by-key/:key/withdraw`: il ritiro non annulla un effetto già partito. */
+export type N8nMessageWithdrawal =
+	| { outcome: 'withdrawn'; message: N8nMessageStatus }
+	| { outcome: 'already_terminal'; message: N8nMessageStatus }
+	| { outcome: 'effect_started'; message: N8nMessageStatus };
+
+/** `POST /v1/n8n/verify` */
+export interface N8nVerifyResult {
+	allowed: boolean;
+	reason: string;
+}
+
+/** Corpo d'errore tollerato (formato definitivo a carico del backend). */
+export interface N8nErrorBody {
+	code?: string;
+	reason?: string;
+	message?: string;
+	error?: string | { code?: string; message?: string; reason?: string };
+	statusCode?: number;
+}
