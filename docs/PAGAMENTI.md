@@ -63,7 +63,7 @@ Connect è il **gateway**: non ha prezzi suoi. Ogni prodotto dichiara cosa vende
 
 Regole della dichiarazione:
 
-- importi in centesimi; `taxBehavior` dice se i prezzi includono l'IVA (da confermare con Eugenio);
+- importi in centesimi; `taxBehavior` dice se i prezzi includono l'IVA (oggi `"inclusive"`, forfettario senza IVA: vedi § 12);
 - ogni funzione citata in `billing` deve esistere in `functions`;
 - un piano o un addon non si cancella: si toglie dalla vendita con `"archived": true`, così chi lo ha già non perde nulla;
 - `limits` (facoltativo, per esempio `{ "users": 5 }`) entra quando il prodotto adotta l'SSO.
@@ -320,7 +320,12 @@ Idea di Eugenio (20/12/2026): un giorno **EULAB One**, un pagamento per tutti i 
 
 ## 12. Punti aperti
 
-- IVA, fatturazione elettronica e ragione sociale sulle ricevute (Stripe da solo non emette fattura italiana).
+- **Fiscalità (decisione di Eugenio, 26/12/2026, EUL-2085).**
+  - Regime forfettario: i prezzi del catalogo sono finali, senza IVA (`taxBehavior: "inclusive"` vuol dire solo «l'importo è quello pagato»). Stripe Tax resta spento.
+  - Marca da bollo da 2 € sulle fatture oltre 77,47 €: la paga EULAB, il cliente non paga nulla in più e i prezzi non cambiano.
+  - Fattura elettronica (SDI): per ora **nessuna fattura e nessuna integrazione in Connect**. EULAB usa già i suoi sistemi di fatturazione, fuori da Connect. Connect non emette fatture, non sceglie né attiva un servizio SDI e non raccoglie ancora i dati di fatturazione al checkout.
+  - Quando si riprenderà: la proposta con testo, regole e confronto dei servizi SDI è nel documento `proposta-fiscalita` di EUL-2085 (da riconfermare con il commercialista: N2.2, bollo virtuale, fattura ai privati, soglie 85.000/100.000 €).
+  - Soglia di 85.000 € di ricavi: sopra si esce dal forfettario e serve l'IVA; il catalogo passerebbe a prezzi con IVA (cambio di questo contratto e dei prezzi pubblicati). Il controllo della soglia non è in Connect.
 - Prova gratuita: non prevista in questa versione.
 - Si usano anche le «Entitlements» di Stripe (funzioni agganciate ai prodotti)? Proposta: no, le funzioni comprate le calcola Connect, per non avere due fonti di verità.
 - Cambio prezzo per chi è già abbonato: proposta, resta al vecchio prezzo.
