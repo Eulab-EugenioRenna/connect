@@ -1,0 +1,181 @@
+{
+  "id": "eulabEventSend02",
+  "name": "EULAB Connect · evento esterno → invio senza doppioni",
+  "nodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Leggimi",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -80
+      ],
+      "parameters": {
+        "content": "## Invio da un evento esterno\nIl tuo sistema chiama il webhook con:\n```\n{\"ordine\":\"A-0001\",\"telefono\":\"39XXXXXXXXXX@c.us\"}\n```\n1. Nel nodo «Evento esterno» crea la credenziale «Header Auth»: senza, chiunque conosca l'indirizzo potrebbe spedire messaggi.\n2. Scegli la credenziale «EULAB Connect API» in «Invia».\n3. Cambia il testo «SOSTITUISCI…».\n\nLa chiave di idempotenza è `ordine-<numero>`: se lo stesso ordine arriva due volte, il messaggio parte una volta sola. Cambiala se un ordine deve generare più messaggi (es. `spedito-<numero>`).",
+        "width": 440,
+        "height": 420
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "Evento esterno",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "SOSTITUISCI-percorso-invio",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "00000000-0000-4000-8000-0000000000a2"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "Dati completi?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.body.ordine }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "c2",
+              "leftValue": "={{ $json.body.telefono }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "name": "Invia",
+      "type": "n8n-nodes-eulab-connect.eulabConnect",
+      "typeVersion": 1,
+      "position": [
+        480,
+        -100
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "replyOnly": false,
+        "chatId": "={{ $json.body.telefono }}",
+        "text": "=SOSTITUISCI: abbiamo ricevuto l'ordine {{ $json.body.ordine }}.",
+        "additionalFields": {
+          "idempotencyKey": "={{ ('ordine-' + $json.body.ordine).replace(/[^A-Za-z0-9_-]/g, '-') }}"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "name": "Rispondi con lo stato",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        -100
+      ],
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "name": "Rispondi dati mancanti",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        480,
+        120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"errore\": \"servono ordine e telefono\" } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Evento esterno": {
+      "main": [
+        [
+          {
+            "node": "Dati completi?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dati completi?": {
+      "main": [
+        [
+          {
+            "node": "Invia",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rispondi dati mancanti",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invia": {
+      "main": [
+        [
+          {
+            "node": "Rispondi con lo stato",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

@@ -1,0 +1,185 @@
+{
+  "id": "eulabAckSheet003",
+  "name": "EULAB Connect · esito invio → foglio",
+  "nodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Leggimi",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -80
+      ],
+      "parameters": {
+        "content": "## Stato degli invii in un foglio\n1. Crea un Google Sheet con un foglio «Invii» e le intestazioni:\n`providerId | stato | chat | aggiornato`\n2. In «Scrivi sul foglio» scegli la credenziale Google e metti l'ID del documento al posto di `SOSTITUISCI_ID_DOCUMENTO`.\n3. Scegli la credenziale «EULAB Connect API» nel Trigger e attiva.\n\nStati: inviato, delivered, read, played, error. Gli esiti `failed` e `uncertain` NON arrivano come eventi: leggili con «Get Delivery Status».\nArrivano gli esiti di tutti i messaggi in uscita del numero, anche quelli spediti dal telefono.",
+        "width": 440,
+        "height": 420
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "EULAB Connect Trigger",
+      "type": "n8n-nodes-eulab-connect.eulabConnectTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "events": [
+          "message.sent",
+          "message.ack"
+        ],
+        "options": {
+          "privateChatsOnly": true
+        }
+      },
+      "webhookId": "00000000-0000-4000-8000-0000000000a3"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "Prepara riga",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "providerId",
+              "type": "string",
+              "value": "={{ $json.providerId }}"
+            },
+            {
+              "id": "a2",
+              "name": "stato",
+              "type": "string",
+              "value": "={{ $json.event === 'message.sent' ? 'inviato' : $json.deliveryStatus }}"
+            },
+            {
+              "id": "a3",
+              "name": "chat",
+              "type": "string",
+              "value": "={{ $json.chatId }}"
+            },
+            {
+              "id": "a4",
+              "name": "aggiornato",
+              "type": "string",
+              "value": "={{ $json.createdAt }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "name": "Scrivi sul foglio",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SOSTITUISCI_ID_DOCUMENTO"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Invii"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "providerId": "={{ $json.providerId }}",
+            "stato": "={{ $json.stato }}",
+            "chat": "={{ $json.chat }}",
+            "aggiornato": "={{ $json.aggiornato }}"
+          },
+          "matchingColumns": [
+            "providerId"
+          ],
+          "schema": [
+            {
+              "id": "providerId",
+              "displayName": "providerId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "stato",
+              "displayName": "stato",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "chat",
+              "displayName": "chat",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "aggiornato",
+              "displayName": "aggiornato",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "EULAB Connect Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepara riga",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepara riga": {
+      "main": [
+        [
+          {
+            "node": "Scrivi sul foglio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
