@@ -19,6 +19,7 @@ import {required,redisOptions} from '../../api/src/config.js';
 import {OpenWaAdapter,WaClient} from './openwa.js';
 import {deliver,webhookEnvelope} from './webhooks.js';
 import {RegistrationCodeFilter} from './registration-ack.js';
+import {emitSessionState} from './session-events.js';
 const db=new Database(),policy=new Authorization(db),redis=new Redis(required('REDIS_URL'));
 const bots=new WhatsAppBotService(db,policy),automations=new AutomationService(db,new IdentitiesService(db));
 const runner=required('RUNNER_ID');if(!/^[a-zA-Z0-9_-]{1,40}$/.test(runner))throw new Error('RUNNER_ID non valido');
@@ -50,14 +51,15 @@ async function start(id:string){
    leases.set(id,token);
    const [s]=await db.query('SELECT * FROM wa_sessions WHERE id=$1 AND runner_id=$2 AND closed_at IS NULL',[id,runner]);if(!s||s.state==='disconnecting')return;
    await db.query("UPDATE wa_sessions SET state='pairing',qr=null,link_code=null WHERE id=$1",[id]);
-   client=await adapter.create(id,async qr=>{await db.query("UPDATE wa_sessions SET qr=$2 WHERE id=$1 AND state='pairing'",[id,qr]);},
+   client=await adapter.create(id,async qr=>{await db.transaction(async tx=>{if((await tx.query("UPDATE wa_sessions SET qr=$2 WHERE id=$1 AND state='pairing' RETURNING id",[id,qr])).rowCount)await emitSessionState(tx,id,'qr');});},
     s.link_phone?{phone:s.link_phone,onLinkCode:async code=>{await db.query("UPDATE wa_sessions SET link_code=$2 WHERE id=$1 AND state='pairing'",[id,code]);}}:undefined);
    if(stopping||!leases.has(id))throw new Error('OWNER_LOST');
    const number=(await client.getHostNumber()).replace(/\D/g,'');if(!number)throw new Error('NUMBER_MISSING');
    const session=await db.transaction(async tx=>{
      const locked=(await tx.query('SELECT * FROM wa_sessions WHERE id=$1 FOR UPDATE',[id])).rows[0];if(locked.state==='disconnecting')throw new Error('DISCONNECT_REQUESTED');
      const archive=(await tx.query('INSERT INTO wa_archives(id,installation_id,number) VALUES($1,$2,$3) ON CONFLICT(installation_id,number) DO UPDATE SET number=$3 RETURNING id',[randomUUID(),s.installation_id,number])).rows[0];
-     return (await tx.query("UPDATE wa_sessions SET number=$2,archive_id=$3,state='connected',qr=null,link_code=null,sync_status='running',sync_count=0 WHERE id=$1 RETURNING *",[id,number,archive.id])).rows[0];
+     const updated=(await tx.query("UPDATE wa_sessions SET number=$2,archive_id=$3,state='connected',qr=null,link_code=null,sync_status='running',sync_count=0 WHERE id=$1 RETURNING *",[id,number,archive.id])).rows[0];
+     await emitSessionState(tx,id,'connected');return updated;
    });
    clients.set(id,client);session.bot_ready_at=Date.now();
    await client.onAnyMessage(m=>{codes.note(m);void record(session,m,true).catch(()=>console.error('Persistenza messaggio fallita',id));});
@@ -70,7 +72,7 @@ async function start(id:string){
    await client.onStateChanged(state=>{void (async()=>{
      await event(session,'connection.state',{state});
      if(['UNPAIRED','UNPAIRED_IDLE','DISCONNECTED','TIMEOUT'].includes(state)){
-       const updated=await db.query("UPDATE wa_sessions SET state='failed',qr=null WHERE id=$1 AND state='connected' RETURNING id",[id]);
+       const updated=await db.transaction(async tx=>{const r=(await tx.query("UPDATE wa_sessions SET state='failed',qr=null WHERE id=$1 AND state='connected' RETURNING id",[id])).rows;if(r.length)await emitSessionState(tx,id,'disconnected');return r;});
        if(updated.length){const existing=clients.get(id);clients.delete(id);if(existing)await existing.kill();await release(id);}
      }
    })().catch(()=>console.error('Aggiornamento stato fallito',id));});
@@ -81,7 +83,7 @@ async function start(id:string){
  }catch(error:any){
    console.error('Connessione fallita',id,error.code||error.message);
    if(client){if(error.code==='23505')await client.logout(false).catch(()=>undefined);await client.kill().catch(()=>undefined);}
-   clients.delete(id);await db.query("UPDATE wa_sessions SET state=CASE WHEN state='disconnecting' THEN state ELSE 'failed' END,qr=null WHERE id=$1",[id]);
+   clients.delete(id);await db.transaction(async tx=>{const r=(await tx.query("UPDATE wa_sessions SET state=CASE WHEN state='disconnecting' THEN state ELSE 'failed' END,qr=null WHERE id=$1 RETURNING state",[id])).rows[0];if(r?.state==='failed')await emitSessionState(tx,id,'disconnected');});
  }finally{starting.delete(id);if(!clients.has(id))await release(id);}
 }
 async function release(id:string){const token=leases.get(id);if(token)await redis.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end",1,`owner:${id}`,token);leases.delete(id);}
@@ -92,7 +94,7 @@ async function disconnect(s:any){
    await client.kill();clients.delete(s.id);
  }
  await adapter.removeAuthentication(s.id);
- await db.transaction(async tx=>{await tx.query("UPDATE wa_sessions SET state='disconnected',closed_at=now(),qr=null WHERE id=$1",[s.id]);await tx.query("UPDATE outbox SET state='cancelled',error='explicit_disconnect' WHERE session_id=$1 AND state='queued'",[s.id]);await audit(tx,'runner:'+runner,'whatsapp.disconnected',s.id,{authenticationRemoved:true,remoteLogoutConfirmed,archivePreserved:true});});
+ await db.transaction(async tx=>{await tx.query("UPDATE wa_sessions SET state='disconnected',closed_at=now(),qr=null WHERE id=$1",[s.id]);await emitSessionState(tx,s.id,'disconnected');await emitSessionState(tx,s.id,'closed');await tx.query("UPDATE outbox SET state='cancelled',error='explicit_disconnect' WHERE session_id=$1 AND state='queued'",[s.id]);await audit(tx,'runner:'+runner,'whatsapp.disconnected',s.id,{authenticationRemoved:true,remoteLogoutConfirmed,archivePreserved:true});});
  await release(s.id);await event(s,'connection.disconnected',{authenticationRemoved:true,remoteLogoutConfirmed,archivePreserved:true});
 }
 const worker=new Worker(`wa-${runner}`,async job=>{
