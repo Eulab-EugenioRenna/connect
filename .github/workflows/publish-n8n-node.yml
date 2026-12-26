@@ -1,0 +1,130 @@
+# Pubblica n8n-nodes-eulab-connect su npm (profilo P3 del modello EULAB, §14).
+# Parte da un tag "n8n-nodes-v<versione>" che deve coincidere con packages/n8n-nodes-eulab-connect/package.json.
+# Trusted publishing (OIDC): nessun token npm salvato in GitHub. Provenance obbligatoria.
+# Le versioni con trattino (es. 0.2.0-rc.1) escono con il tag npm "next", le altre con "latest".
+#
+# ─── README: PASSI CHE RESTANO A EUGENIO ─────────────────────────────────────────
+# Ogni pubblicazione su npm è un'azione verso l'esterno: passa prima da una carta di conferma.
+#
+# 1. GitHub → repo connect → Settings → Environments → New environment "npm-n8n".
+#    Attiva "Required reviewers" con Eulab-EugenioRenna e lascia spento "Prevent self-review".
+#    Se manca, il job "verify" si ferma e non si pubblica nulla.
+#    (L'environment "npm" dell'SDK non ha approvazione: per questo il nodo ne usa uno suo.)
+#
+# 2. Solo la prima volta: npm registra un Trusted Publisher solo per un pacchetto già esistente.
+#    Occupa il nome con un segnaposto vuoto, dal tuo computer, con 2FA:
+#      mkdir /tmp/n8n-segnaposto && cd /tmp/n8n-segnaposto
+#      printf '{"name":"n8n-nodes-eulab-connect","version":"0.0.1","license":"MIT"}' > package.json
+#      npm login && npm publish --access public
+#    Il segnaposto non ha provenance; la 0.1.0 esce poi da questo workflow, con provenance.
+#
+# 3. npmjs.com → n8n-nodes-eulab-connect → Settings → Trusted publisher → GitHub Actions:
+#      Organization or user  Eulab-EugenioRenna
+#      Repository            connect
+#      Workflow filename     publish-n8n-node.yml
+#      Environment           npm-n8n
+#      Allowed actions       spunta "npm publish" (di base è consentita solo la pubblicazione "staged")
+#    La configurazione scade se non pubblica entro 2 giorni: falla quando il rilascio è pronto.
+#
+# 4. Rilascio, da un commit di main:
+#      git tag n8n-nodes-v0.1.0 && git push origin n8n-nodes-v0.1.0
+#    Quando "verify" è verde, approva il job "publish": GitHub → Actions → publish-n8n-node
+#    → Review deployments → npm-n8n.
+#
+# ─── CONTROLLI DEI REQUISITI n8n PER LA VERIFICA ─────────────────────────────────
+# Automatici, prima di chiedere l'approvazione (scripts/verify-n8n-package.mjs e "npm run lint"):
+#   - @n8n/node-cli >= 0.23.0 (versione del lockfile)
+#   - zero dipendenze runtime (package.json e codice compilato)
+#   - nome n8n-nodes-*, parola chiave n8n-community-node-package, licenza MIT, README
+#   - repository del pacchetto = questo repo; nodi e credenziali dichiarati presenti nel tarball
+#   - regole n8n Cloud del linter (niente variabili d'ambiente né filesystem)
+# Provenance: "npm publish --provenance" qui sotto; vale solo se il repository resta pubblico.
+# A mano, dopo la pubblicazione e prima di candidare il nodo su https://creators.n8n.io/nodes:
+#   npm view n8n-nodes-eulab-connect dist.attestations     # la provenance c'è
+#   npx @n8n/scan-community-package n8n-nodes-eulab-connect # deve passare
+#   README, interfaccia ed errori solo in inglese
+name: publish-n8n-node
+
+on:
+  push:
+    tags: ["n8n-nodes-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-n8n-node
+  cancel-in-progress: false
+
+env:
+  PACKAGE_DIR: packages/n8n-nodes-eulab-connect
+
+jobs:
+  # Tutto ciò che installa o esegue dipendenze sta qui, senza il permesso id-token.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tarball: ${{ steps.package.outputs.tarball }}
+      dist_tag: ${{ steps.package.outputs.dist_tag }}
+    steps:
+      # GitHub crea senza protezioni un environment che non esiste: meglio fermarsi prima.
+      - name: L'environment npm-n8n chiede l'approvazione di Eugenio
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          reviewers="$(gh api "repos/$GITHUB_REPOSITORY/environments/npm-n8n" \
+            --jq '.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login')" || reviewers=""
+          grep -qx "Eulab-EugenioRenna" <<< "$reviewers" || {
+            echo "::error::L'environment npm-n8n non richiede l'approvazione di Eulab-EugenioRenna (passo 1 del README in cima al workflow)."
+            exit 1
+          }
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: ${{ env.PACKAGE_DIR }}
+      - run: npm run lint
+        working-directory: ${{ env.PACKAGE_DIR }}
+      - run: npm run build
+        working-directory: ${{ env.PACKAGE_DIR }}
+      - run: npm test
+        working-directory: ${{ env.PACKAGE_DIR }}
+      - name: Requisiti n8n, tag = versione, tarball
+        id: package
+        run: node scripts/verify-n8n-package.mjs --tag "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: n8n-node-tarball
+          path: dist/releases/n8n/*.tgz
+          if-no-files-found: error
+
+  # Pubblica esattamente il tarball verificato sopra: niente checkout, niente npm ci.
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-n8n
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: n8n-node-tarball
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      # Il trusted publishing richiede npm 11.5.1 o successivo.
+      - run: npm install -g npm@^11.5.1
+      - name: Pubblica
+        env:
+          TARBALL: ${{ needs.verify.outputs.tarball }}
+          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+        run: npm publish "./$TARBALL" --access public --provenance --tag "$DIST_TAG"
