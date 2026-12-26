@@ -1,6 +1,16 @@
-// SEGNAPOSTO (EUL-2363): il nodo «EULAB Connect» (azioni) lo scrive il figlio 8 e sostituisce questo file.
-import type { INodeType, INodeTypeDescription } from 'n8n-workflow';
-import { NodeConnectionTypes } from 'n8n-workflow';
+import type {
+	IExecuteFunctions,
+	ILoadOptionsFunctions,
+	INodeExecutionData,
+	INodePropertyOptions,
+	INodeType,
+	INodeTypeDescription,
+} from 'n8n-workflow';
+import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
+
+import { connectClient, describeFailure, prepareOperation, sessionList } from './actions';
+import type { Operation } from './actions';
+import { properties } from './properties';
 
 export class EulabConnect implements INodeType {
 	description: INodeTypeDescription = {
@@ -9,28 +19,61 @@ export class EulabConnect implements INodeType {
 		icon: { light: 'file:eulab-connect.svg', dark: 'file:eulab-connect.dark.svg' },
 		group: ['output'],
 		version: [1],
-		subtitle: '={{$parameter["operation"]}}',
+		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
 		usableAsTool: true,
 		description: 'Send WhatsApp messages and check delivery through EULAB Connect',
 		defaults: { name: 'EULAB Connect' },
 		inputs: [NodeConnectionTypes.Main],
 		outputs: [NodeConnectionTypes.Main],
 		credentials: [{ name: 'eulabConnectApi', required: true }],
-		properties: [
-			{
-				displayName: 'Operation',
-				name: 'operation',
-				type: 'options',
-				noDataExpression: true,
-				options: [
-					{
-						name: 'Placeholder',
-						value: 'placeholder',
-						action: 'Placeholder until the actions node is built',
-					},
-				],
-				default: 'placeholder',
-			},
-		],
+		properties,
 	};
+
+	methods = {
+		loadOptions: {
+			async getSessions(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
+				try {
+					const sessions = await sessionList(await connectClient(this));
+					return [
+						{ name: 'Automatic (Chosen by EULAB Connect)', value: '' },
+						...sessions.map(({ id, label, number, state }) => ({
+							name: `${[label, number].filter(Boolean).join(' · ') || id} (${state})`,
+							value: id,
+						})),
+					];
+				} catch (error) {
+					throw new NodeOperationError(this.getNode(), describeFailure(error).message);
+				}
+			},
+		},
+	};
+
+	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
+		const items = this.getInputData();
+		const returnData: INodeExecutionData[] = [];
+
+		// Un elemento alla volta: niente raffiche verso WhatsApp e nessun reinvio automatico.
+		for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+			let operation: Operation | undefined;
+			try {
+				operation = prepareOperation(this, itemIndex);
+				const results = await operation.run(await connectClient(this, itemIndex));
+				for (const json of results) {
+					returnData.push({ json, pairedItem: { item: itemIndex } });
+				}
+			} catch (error) {
+				const failure = describeFailure(error, operation);
+				if (this.continueOnFail()) {
+					returnData.push({ json: failure.json, pairedItem: { item: itemIndex } });
+					continue;
+				}
+				throw new NodeOperationError(this.getNode(), failure.message, {
+					itemIndex,
+					description: failure.description,
+				});
+			}
+		}
+
+		return [returnData];
+	}
 }
