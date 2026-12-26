@@ -2,7 +2,9 @@
 
 Versione **1 (bozza del 20/12/2026: catalogo dichiarato dal prodotto, una password sola in Connect)**. È l'unico testo di riferimento: Connect e i prodotti (Menu AI per primo, poi ALORA e NEXORA) si scrivono contro questo file. Chi ha bisogno di cambiarlo lo cambia qui, prima del codice.
 
-Stato: contratto da confermare con Eugenio; lato Connect non ancora implementato (task EUL-2019 e EUL-2020).
+Stato verificato il **26/12/2026** su `main` (`8db35f1`): il gateway Connect è implementato (catalogo, checkout, webhook Stripe, attivazione, portale, pausa/ripresa e admin Pagamenti; task EUL-2019 ed EUL-2020). La prova automatica usa Stripe simulato: non sostituisce il collaudo con Stripe autentico in modalità test. Secondo lo stato di progetto, in produzione la vendita online resta spenta e nessun catalogo è pubblicato sullo Stripe reale; questa verifica del codice non certifica la configurazione corrente del server.
+
+**Parti del contratto ancora da completare:** `limits.users` è dichiarabile ma non applicato; il percorso amministrativo `source: "contract"` non è implementato. La revoca della singola app esiste nelle API e nel client server; la facciata `application.team` espone per ora solo `createUser`. Il ruolo del pagante è `owner`. La regola attuale mantiene accesso in `past_due` (§ 6) e accesso del solo titolare alla pagina pagamenti (§ 10): non equivale a bloccare tutti al primo incasso fallito. Confronto e piano residuo: [EUL-2019](https://paperclip.eulab.cloud/EUL/issues/EUL-2019#document-confronto-main).
 
 ## 1. Regole di fondo
 
