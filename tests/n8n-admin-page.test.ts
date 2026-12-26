@@ -1,0 +1,34 @@
+/** Il contratto fra la pagina «Integrazioni · n8n» e il backend vero (EUL-2425). */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+// @ts-ignore JavaScript harness
+import {automationFixture} from './automation-fixture.mjs';
+import {createConnectionSchema} from '../apps/api/src/n8n/connection.service.js';
+import {authorName,createConnectionBody,phone} from '../apps/web/src/n8n-connection-data.js';
+
+const ids=['00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002'] as const;
+
+test('pagina n8n: il corpo di «Crea connessione» supera lo schema, senza consenso no',()=>{
+ const parsed=createConnectionSchema.parse(createConnectionBody(...ids,'30',true));
+ assert.equal(parsed.expiresInDays,30);assert.equal(parsed.consent,true);
+ assert.equal(createConnectionSchema.safeParse(createConnectionBody(...ids,'30',false)).success,false);
+ const {consent,...without}=createConnectionBody(...ids,'30',true);
+ assert.equal(createConnectionSchema.safeParse(without).success,false);
+});
+
+test('pagina n8n: creazione contro il backend, consenso in audit, tabella con numero e autore veri',async()=>{
+ const h=await automationFixture();try{
+ await h.pg.exec(await readFile('infra/postgres/027-n8n-connections.sql','utf8'));
+ const admin={Authorization:'Bearer '+await h.token(h.actor,['eulab-admin'])};
+ const created=await h.request('/v1/admin/n8n-connections','POST',createConnectionBody(h.installation,h.archive,'90',true),admin);
+ assert.equal(created.status,201,created.text);
+ const audit=(await h.q("SELECT detail FROM audit WHERE action='n8n.connection.create' AND target=$1",[created.body.connection.id]))[0];
+ assert.equal(audit.detail.consent,true);
+ const [row]=(await h.request('/v1/admin/n8n-connections','GET',undefined,admin)).body;
+ const {identities}=(await h.request('/v1/overview','GET',undefined,admin)).body;
+ assert.equal(phone(row.number),'+15550000001');
+ assert.equal(authorName(row.actor,identities),'Synthetic author');
+ assert.equal(authorName('persona-non-in-elenco',identities),'persona-non-in-elenco');
+ }finally{await h.close();}
+});

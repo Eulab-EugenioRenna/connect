@@ -12,13 +12,13 @@ Due nodi, nel pacchetto `n8n-nodes-eulab-connect` (versione 0.1.0):
 | Pezzo | Su `main` |
 |---|---|
 | Connessione n8n: creazione via API, rotazione, revoca, `GET /v1/n8n/me` | presente |
-| Pagina admin: «Crea connessione» | **errore 400**: la pagina invia il campo `consent`, che l'API non accetta |
+| Pagina admin: «Crea connessione» | presente: il consenso ai dati è obbligatorio e finisce nel registro |
 | Registrazione del webhook del Trigger (`/v1/n8n/subscriptions`) | **non ancora**: risponde 501, il workflow non si attiva |
 | Azioni (`/v1/n8n/sessions`, `/messages`, `/verify`) | **non ancora**: rispondono 501 |
 | Pacchetto su npm | non pubblicato |
 | n8n Cloud | non disponibile |
 
-Oggi si possono installare il nodo, importare i template e creare una connessione via API. Per ricevere eventi c'è il [ripiego con HTTP Request](#ripiego-senza-il-nodo-http-request). Questa pagina descrive il codice, non ciò che è in produzione.
+Oggi si possono installare il nodo, importare i template e creare una connessione (pagina admin o API). Per ricevere eventi c'è il [ripiego con HTTP Request](#ripiego-senza-il-nodo-http-request). Questa pagina descrive il codice, non ciò che è in produzione.
 
 ## 1. Creare la connessione
 
@@ -26,14 +26,16 @@ La «Connessione n8n» è una credenziale dedicata, legata a **una persona** (ch
 
 Chi la crea deve avere il ruolo di amministratore EULAB **e**, sull'installazione, i diritti `whatsapp.manage` e `whatsapp.send` (ambiti predefiniti). Essere amministratore non basta.
 
-**Dalla pagina admin** (quando l'errore qui sopra sarà corretto): **Integrazioni · n8n** → installazione, numero, scadenza, consenso → **Crea connessione** → copia la stringa. Si vede **una volta sola**.
+Serve il **consenso**: messaggi e numeri di quel WhatsApp usciranno verso il server n8n. Senza, l'API risponde 400; con il consenso, lo scrive nel registro (`n8n.connection.create`).
 
-**Via API** (funziona oggi):
+**Dalla pagina admin:** **Integrazioni · n8n** → installazione, numero, scadenza, consenso → **Crea connessione** → copia la stringa. Si vede **una volta sola**.
+
+**Via API:**
 
 ```sh
 curl -X POST https://<connect>/v1/admin/n8n-connections \
   -H "Authorization: Bearer <tuo token SSO>" -H 'Content-Type: application/json' \
-  -d '{"installationId":"<uuid>","archiveId":"<uuid del numero>","label":"n8n","expiresInDays":90}'
+  -d '{"installationId":"<uuid>","archiveId":"<uuid del numero>","label":"n8n","expiresInDays":90,"consent":true}'
 ```
 
 `archiveId` si legge da `GET /v1/installations/<uuid>/whatsapp/archives`. La risposta contiene `connection.id` e `secret`. Componi la stringa, che il nodo accetta anche in chiaro:
@@ -137,7 +139,7 @@ Dalla specifica, §8. Leggi prima di collegare un numero vero.
 | **Blocco del numero:** il motore WhatsApp non è l'API ufficiale di Meta, il ban è possibile | chiave di idempotenza, nessun reinvio automatico | niente invii di massa o non richiesti |
 | **Cicli:** la risposta genera eventi che riavviano il workflow | il Trigger esclude i messaggi propri | lascia spento Include Own Messages; attento ad altri risponditori automatici |
 | **Richieste false o ripetute** | firma, limite di 5 minuti, scarto dei doppioni | nel ripiego sono a carico tuo |
-| **Dati personali:** testi, nomi e numeri escono verso il server n8n | consenso nella pagina admin (la via API non lo chiede), solo HTTPS | informa il titolare del trattamento, specie se il server non è tuo |
+| **Dati personali:** testi, nomi e numeri escono verso il server n8n | consenso obbligatorio (pagina admin e API) e registrato, solo HTTPS | informa il titolare del trattamento, specie se il server non è tuo |
 | **Lettura delle conversazioni** | non disponibile | — |
 | **Prompt injection:** un interlocutore scrive un testo che manovra un agente AI | opzione Reply Only to the Sender | accendila; non far compilare il destinatario al modello; non dare all'agente strumenti di lettura |
 | **Catena di fornitura npm** | nessuna dipendenza a runtime; pubblicazione solo da GitHub Actions con provenienza | installa solo da fonte nota |

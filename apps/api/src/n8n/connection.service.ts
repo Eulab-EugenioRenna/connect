@@ -24,6 +24,8 @@ const DAY=86400000;
 
 export const createConnectionSchema=z.object({
  installationId:uuid,archiveId:uuid,
+ // Messaggi e numeri escono verso un server terzo (specifica §8.6): senza consenso esplicito la connessione non nasce.
+ consent:z.literal(true),
  scopes:z.array(z.enum(N8N_SCOPES)).min(1).max(N8N_SCOPES.length).default(DEFAULT_N8N_SCOPES).transform(v=>[...new Set(v)].sort()),
  label:z.string().trim().max(120).default(''),
  expiresInDays:z.number().int().min(1).max(MAX_EXPIRY_DAYS).default(DEFAULT_EXPIRY_DAYS)
@@ -79,7 +81,7 @@ export class N8nConnectionService {
   await this.requireRights(draft,[...new Set(input.scopes.flatMap(s=>N8N_SCOPE_FUNCTIONS[s]))]);
   return this.db.transaction(async tx=>{
    await tx.query('INSERT INTO n8n_connections(id,installation_id,app_id,archive_id,actor,label,scopes,secret_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[draft.id,draft.installation_id,draft.app_id,draft.archive_id,actor,input.label,JSON.stringify(input.scopes),hash(value),expiresAt]);
-   await audit(tx,actor,'n8n.connection.create',draft.id,{installationId:draft.installation_id,archiveId:draft.archive_id,scopes:input.scopes,expiresAt:expiresAt.toISOString()});
+   await audit(tx,actor,'n8n.connection.create',draft.id,{installationId:draft.installation_id,archiveId:draft.archive_id,scopes:input.scopes,consent:input.consent,expiresAt:expiresAt.toISOString()});
    const row=(await tx.query(SELECT+' WHERE c.id=$1',[draft.id])).rows[0];return {connection:connectionView(row),secret:value};
   });
  }

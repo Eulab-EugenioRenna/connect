@@ -12,7 +12,7 @@ async function n8nFixture(){
  const sql=await readFile('infra/postgres/027-n8n-connections.sql','utf8');
  await h.pg.exec(sql);await h.pg.exec(sql);
  const adminHeaders=async(subject=h.actor,roles=['eulab-admin'])=>({Authorization:'Bearer '+await h.token(subject,roles)});
- const create=async(body:any={},headers?:any)=>h.request('/v1/admin/n8n-connections','POST',{installationId:h.installation,archiveId:h.archive,...body},headers||await adminHeaders());
+ const create=async(body:any={},headers?:any)=>h.request('/v1/admin/n8n-connections','POST',{installationId:h.installation,archiveId:h.archive,consent:true,...body},headers||await adminHeaders());
  const bearer=(c:{id:string;secret:string})=>({Authorization:'Bearer '+c.secret,'x-n8n-connection':c.id});
  const call=(c:{id:string;secret:string},path='/v1/n8n/me',method='GET',extra:any={})=>h.injectRequest(path,method,undefined,{...bearer(c),...extra});
  const connect=async(body:any={})=>{const r=await create(body);assert.equal(r.status,201,JSON.stringify(r.body));return {id:r.body.connection.id as string,secret:r.body.secret as string,view:r.body.connection};};
@@ -42,6 +42,8 @@ test('n8n: migrazione additiva e rieseguibile, creazione con segreto mostrato un
  assert.equal((await h.create({expiresInDays:367})).status,400);
  assert.equal((await h.create({scopes:['n8n.root']})).status,400);
  assert.equal((await h.create({actor:'synthetic-other-author',admin:true})).status,400);
+ // Senza consenso esplicito niente connessione.
+ for(const consent of [undefined,false,'true'])assert.equal((await h.create({consent})).status,400);
  // Solo admin crea; un admin senza i diritti reali sull'installazione non crea (nessun bypass); l'archivio deve servire l'installazione.
  assert.equal((await h.create({},await h.adminHeaders(h.actor,[]))).status,403);
  assert.equal((await h.create({},await h.adminHeaders('operator'))).status,403);

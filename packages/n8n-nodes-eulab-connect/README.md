@@ -2,7 +2,7 @@
 
 n8n community nodes for **EULAB Connect**: start a workflow when a WhatsApp event reaches EULAB Connect, and send WhatsApp messages from a workflow.
 
-> **Status: work in progress (0.1.0).** This package currently contains the shared parts: the *EULAB Connect API* credential and the HTTP client. The **EULAB Connect Trigger** and **EULAB Connect** (actions) nodes are placeholders until they are built; they do nothing yet. The package is not published on npm.
+> **Status: work in progress (0.1.0).** The package contains the *EULAB Connect API* credential and the **EULAB Connect Trigger** and **EULAB Connect** (actions) nodes. The integration is not usable end to end yet: the EULAB Connect server still answers `501` when the Trigger registers its webhook and to the actions. The package is not published on npm.
 >
 > The provisional package name is `n8n-nodes-eulab-connect` (it may become `@eulab/n8n-nodes-connect`).
 
@@ -39,7 +39,7 @@ Requirements: n8n with community nodes enabled (`N8N_COMMUNITY_PACKAGES_ENABLED=
 
 Create a credential of type **EULAB Connect API**. It has a single field, **Connection String**.
 
-1. In EULAB Connect open **Admin → Integrations → n8n** and create a connection for an installation and a WhatsApp number.
+1. In EULAB Connect open **Admin → Integrations → n8n** and create a connection for an installation and a WhatsApp number, confirming that its messages and phone numbers may be sent to your n8n server.
 2. Copy the connection string. It is shown **once**; it expires (90 days by default) and can be rotated or revoked at any time.
 3. Paste it in the credential and press **Test**: n8n calls `GET /v1/n8n/me` and reports the installation, the number and the expiry.
 
@@ -64,7 +64,7 @@ Layout:
 |---|---|
 | `credentials/EulabConnectApi.credentials.ts` | credential and Test button |
 | `src/client/` | shared HTTP client for `/v1/n8n`, error mapping, API types |
-| `nodes/EulabConnectTrigger/`, `nodes/EulabConnect/` | node placeholders |
+| `nodes/EulabConnectTrigger/`, `nodes/EulabConnect/` | the two nodes |
 | `test/` | tests (not published) |
 
 The package has **no runtime dependencies**, as required by n8n for verified community nodes. HTTP is done through the transport passed to the client; nodes use `this.helpers.httpRequest` via `createN8nTransport`.

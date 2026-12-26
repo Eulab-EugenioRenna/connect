@@ -1,5 +1,6 @@
 import React,{useEffect,useMemo,useState} from 'react';
 import type {ConnectBrowser,WhatsAppArchive} from '../../../packages/sdk/src/browser';
+import {authorName,createConnectionBody,phone,type Connection} from './n8n-connection-data';
 
 /**
  * Integrazioni → n8n (EUL-2362, specifica EUL-2358 §6–§7).
@@ -9,7 +10,6 @@ import type {ConnectBrowser,WhatsAppArchive} from '../../../packages/sdk/src/bro
  * Finché il backend (figli 1–3) non è in main l'endpoint risponde 404: la pagina passa ai dati simulati e lo dice.
  */
 type Row=Record<string,any>;
-type Connection={id:string;installationId:string;archiveId:string;archiveNumber:string|null;createdAt:string;expiresAt:string|null;lastUsedAt:string|null;revokedAt:string|null;createdBy?:string|null};
 type Subscription={id:string;installationId:string;url:string;enabled:boolean;events?:string[]};
 type Delivery={id:string;installationId:string;state:string;attempts:number;status:number|null;event?:string;at?:string|null};
 type Issued={connectionId:string;connectionString:string;expiresAt:string|null;rotated:boolean;archiveNumber:string|null};
@@ -17,7 +17,6 @@ type Issued={connectionId:string;connectionString:string;expiresAt:string|null;r
 const DAY=86400000;
 const stamp=(v:string|null|undefined)=>v?new Date(v).toLocaleString('it-IT',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}):'—';
 const day=(v:string|null)=>v?new Date(v).toLocaleDateString('it-IT',{day:'2-digit',month:'short',year:'numeric'}):'Nessuna scadenza';
-const phone=(v:string|null|undefined)=>v?(v.startsWith('+')?v:'+'+v):'Numero non indicato';
 const expiryDays=[['30','30 giorni'],['90','90 giorni (consigliato)'],['180','180 giorni'],['365','1 anno']];
 
 function status(c:Connection,now=Date.now()):[string,string]{
@@ -37,9 +36,9 @@ const sim={
   if(this.connections)return this.connections;
   const i=installations[0]?.id||'installazione-demo',j=installations[1]?.id||i,now=Date.now();
   return this.connections=[
-   {id:'c-sim-1',installationId:i,archiveId:'a-sim-1',archiveNumber:'+393331112233',createdAt:new Date(now-40*DAY).toISOString(),expiresAt:new Date(now+50*DAY).toISOString(),lastUsedAt:new Date(now-12*60000).toISOString(),revokedAt:null,createdBy:'Eugenio'},
-   {id:'c-sim-2',installationId:j,archiveId:'a-sim-2',archiveNumber:'+393474445566',createdAt:new Date(now-80*DAY).toISOString(),expiresAt:new Date(now+9*DAY).toISOString(),lastUsedAt:new Date(now-3*DAY).toISOString(),revokedAt:null,createdBy:'Eugenio'},
-   {id:'c-sim-3',installationId:i,archiveId:'a-sim-1',archiveNumber:'+393331112233',createdAt:new Date(now-120*DAY).toISOString(),expiresAt:new Date(now-30*DAY).toISOString(),lastUsedAt:null,revokedAt:new Date(now-31*DAY).toISOString(),createdBy:'Eugenio'},
+   {id:'c-sim-1',installationId:i,archiveId:'a-sim-1',number:'+393331112233',createdAt:new Date(now-40*DAY).toISOString(),expiresAt:new Date(now+50*DAY).toISOString(),lastUsedAt:new Date(now-12*60000).toISOString(),revokedAt:null,actor:'Eugenio'},
+   {id:'c-sim-2',installationId:j,archiveId:'a-sim-2',number:'+393474445566',createdAt:new Date(now-80*DAY).toISOString(),expiresAt:new Date(now+9*DAY).toISOString(),lastUsedAt:new Date(now-3*DAY).toISOString(),revokedAt:null,actor:'Eugenio'},
+   {id:'c-sim-3',installationId:i,archiveId:'a-sim-1',number:'+393331112233',createdAt:new Date(now-120*DAY).toISOString(),expiresAt:new Date(now-30*DAY).toISOString(),lastUsedAt:null,revokedAt:new Date(now-31*DAY).toISOString(),actor:'Eugenio'},
   ];
  },
  subscriptions(list:Connection[]):Subscription[]{const seen=new Set<string>(),live=list.filter(isLive).filter(c=>!seen.has(c.installationId)&&!!seen.add(c.installationId));return live.flatMap((c,k)=>[{id:`s-sim-${k}a`,installationId:c.installationId,url:`https://n8n.studio-rossi.example/webhook/${k?'ordini':'messaggi'}-whatsapp`,enabled:true,events:['message.received','message.interactive_response']},{id:`s-sim-${k}b`,installationId:c.installationId,url:'https://n8n.studio-rossi.example/webhook/esito-invii',enabled:k===0,events:['message.sent','message.ack']}]);},
@@ -47,7 +46,7 @@ const sim={
 };
 const deliveryState=(v:string):[string,string]=>({delivered:['Consegnata','green'],pending:['In coda','amber'],retrying:['Nuovo tentativo','amber'],failed:['Fallita','red'],cancelled:['Annullata','red']} as Record<string,[string,string]>)[v]||[v,'blue'];
 
-export function N8nConnections({sdk,installations,customers}:{sdk:ConnectBrowser;installations:Row[];customers:Row[]}){
+export function N8nConnections({sdk,installations,customers,identities}:{sdk:ConnectBrowser;installations:Row[];customers:Row[];identities:Row[]}){
  const [connections,setConnections]=useState<Connection[]|null>(null),[simulated,setSimulated]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const [installationId,setInstallationId]=useState(''),[archives,setArchives]=useState<WhatsAppArchive[]>([]),[archiveId,setArchiveId]=useState(''),[days,setDays]=useState('90'),[consent,setConsent]=useState(false);
  const [issued,setIssued]=useState<Issued|null>(null),[copied,setCopied]=useState(false),[saved,setSaved]=useState(false),[confirm,setConfirm]=useState<{id:string;kind:'rotate'|'revoke'}|null>(null);
@@ -99,10 +98,10 @@ export function N8nConnections({sdk,installations,customers}:{sdk:ConnectBrowser
   const archive=archives.find(a=>a.id===archiveId);
   try{
    if(simulated){
-    const now=Date.now(),id='c-sim-'+(Math.random().toString(36).slice(2,8)),c:Connection={id,installationId,archiveId,archiveNumber:phone(archive?.number),createdAt:new Date(now).toISOString(),expiresAt:new Date(now+Number(days)*DAY).toISOString(),lastUsedAt:null,revokedAt:null,createdBy:'Amministrazione EULAB'};
-    sim.connections=[c,...(sim.connections||[])];setConnections([...sim.connections]);present(c,{id,secret:randomSecret(),expiresAt:c.expiresAt},false,{archiveNumber:c.archiveNumber});
+    const now=Date.now(),id='c-sim-'+(Math.random().toString(36).slice(2,8)),c:Connection={id,installationId,archiveId,number:phone(archive?.number),createdAt:new Date(now).toISOString(),expiresAt:new Date(now+Number(days)*DAY).toISOString(),lastUsedAt:null,revokedAt:null,actor:'Amministrazione EULAB'};
+    sim.connections=[c,...(sim.connections||[])];setConnections([...sim.connections]);present(c,{id,secret:randomSecret(),expiresAt:c.expiresAt},false,{archiveNumber:c.number});
    }else{
-    const result=await sdk.request<Row>('/v1/admin/n8n-connections','POST',{installationId,archiveId,expiresInDays:Number(days),consent:true});
+    const result=await sdk.request<Row>('/v1/admin/n8n-connections','POST',createConnectionBody(installationId,archiveId,days,consent));
     present(null,result,false,{archiveNumber:phone(archive?.number)});await load();
    }
    setConsent(false);setArchiveId(archives.length===1?archiveId:'');
@@ -111,8 +110,8 @@ export function N8nConnections({sdk,installations,customers}:{sdk:ConnectBrowser
  async function rotate(c:Connection){
   setBusy(true);setError('');setConfirm(null);
   try{
-   if(simulated){const expiresAt=new Date(Date.now()+90*DAY).toISOString();sim.connections=(sim.connections||[]).map(x=>x.id===c.id?{...x,expiresAt,lastUsedAt:null}:x);setConnections([...sim.connections]);present(c,{id:c.id,secret:randomSecret(),expiresAt},true,{archiveNumber:c.archiveNumber});}
-   else{const result=await sdk.request<Row>(`/v1/admin/n8n-connections/${encodeURIComponent(c.id)}/rotate`,'POST',{});present(c,{...result,id:result.id??c.id},true,{archiveNumber:c.archiveNumber});await load();}
+   if(simulated){const expiresAt=new Date(Date.now()+90*DAY).toISOString();sim.connections=(sim.connections||[]).map(x=>x.id===c.id?{...x,expiresAt,lastUsedAt:null}:x);setConnections([...sim.connections]);present(c,{id:c.id,secret:randomSecret(),expiresAt},true,{archiveNumber:c.number});}
+   else{const result=await sdk.request<Row>(`/v1/admin/n8n-connections/${encodeURIComponent(c.id)}/rotate`,'POST',{});present(c,{...result,id:result.id??c.id},true,{archiveNumber:c.number});await load();}
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
  async function revoke(c:Connection){
@@ -167,8 +166,8 @@ export function N8nConnections({sdk,installations,customers}:{sdk:ConnectBrowser
    <h2 id="n8n-list">Connessioni</h2>
    <p className="muted mt-title">La stringa non si può rivedere. «Ruota» ne crea una nuova e disattiva subito la vecchia; «Revoca» chiude la connessione.</p>
    <div className="table-wrap mt"><table><thead><tr><th>Numero e installazione</th><th>Stato</th><th>Scadenza</th><th>Ultimo uso</th><th/></tr></thead><tbody>
-    {connections.map(c=>{const [text,tone]=status(c),pending=confirm?.id===c.id?confirm.kind:null;return <tr key={c.id}>
-     <td className="title-cell">{phone(c.archiveNumber)}<small>{installationLabel(c.installationId)}</small>{c.createdBy&&<small className="feature-desc">Creata da {c.createdBy} · {day(c.createdAt)}</small>}</td>
+    {connections.map(c=>{const [text,tone]=status(c),pending=confirm?.id===c.id?confirm.kind:null,author=authorName(c.actor,identities);return <tr key={c.id}>
+     <td className="title-cell">{phone(c.number)}<small>{installationLabel(c.installationId)}</small>{author&&<small className="feature-desc">Creata da {author} · {day(c.createdAt)}</small>}</td>
      <td data-label="Stato"><span className={`badge ${tone}`}><span className="dot"/>{text}</span></td>
      <td data-label="Scadenza">{c.revokedAt?<>Revocata il {day(c.revokedAt)}</>:day(c.expiresAt)}</td>
      <td data-label="Ultimo uso">{c.lastUsedAt?stamp(c.lastUsedAt):'Mai usata'}</td>
