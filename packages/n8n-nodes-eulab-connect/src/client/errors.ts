@@ -52,7 +52,17 @@ export class EulabConnectError extends Error {
 	}
 }
 
-const MESSAGES: Record<string, { kind: EulabConnectErrorKind; text: string }> = {
+type Entry = { kind: EulabConnectErrorKind; text: string };
+
+const ASK_ADMIN = 'Ask the administrator of the EULAB Connect installation.';
+const AUTHOR_LOST = 'The person who created this connection can no longer perform this action';
+
+/**
+ * Motivi che Connect restituisce (nel campo `message` degli errori NestJS, in `reason` di `/verify`
+ * e in `current.reason` di `/me`) e testo leggibile da mostrare in n8n.
+ */
+const MESSAGES: Record<string, Entry> = {
+	// Stato della connessione
 	connection_revoked: {
 		kind: 'connection_revoked',
 		text: 'This connection was revoked in EULAB Connect. Create a new connection and update the credential.',
@@ -61,26 +71,108 @@ const MESSAGES: Record<string, { kind: EulabConnectErrorKind; text: string }> = 
 		kind: 'connection_expired',
 		text: 'This connection has expired. Rotate it in EULAB Connect and paste the new connection string in the credential.',
 	},
+	n8n_credential_invalid: {
+		kind: 'unauthorized',
+		text: 'EULAB Connect did not accept the connection: the connection ID or the secret is wrong, or it was rotated. Paste the current connection string in the credential.',
+	},
+	server_authorization_required: {
+		kind: 'origin_rejected',
+		text: 'EULAB Connect rejected the request because it looks like it comes from a browser. The connection can only be used from a server.',
+	},
+	scope_not_granted: {
+		kind: 'scope_missing',
+		text: 'This connection does not have the scope required for this action. Create a connection with the right scopes.',
+	},
+	scope_missing: {
+		kind: 'scope_missing',
+		text: 'This connection does not have the scope required for this action.',
+	},
+	archive_scope_mismatch: {
+		kind: 'permission_denied',
+		text: 'The WhatsApp number of this connection is no longer served by the installation. Create a new connection.',
+	},
+	connection_author_required: {
+		kind: 'permission_denied',
+		text: 'Only the person who created this connection can do this.',
+	},
+	// Diritti della persona che ha creato la connessione (licenza, ruolo, identità)
 	license_expired: {
 		kind: 'license_expired',
 		text: 'The EULAB Connect license has expired, so nothing can be sent or received. Renew the license in EULAB Connect.',
 	},
 	license_inactive: {
 		kind: 'license_expired',
-		text: 'The EULAB Connect license is not active, or does not include this function.',
+		text: 'The EULAB Connect license is not active. ' + ASK_ADMIN,
 	},
-	role_missing: {
+	feature_not_purchased: {
+		kind: 'license_expired',
+		text: 'The license does not include this function. ' + ASK_ADMIN,
+	},
+	feature_disabled: {
+		kind: 'license_expired',
+		text: 'This function is switched off in the EULAB Connect license. ' + ASK_ADMIN,
+	},
+	catalog_inactive: {
+		kind: 'license_expired',
+		text: 'This function is not available in the EULAB Connect catalog. ' + ASK_ADMIN,
+	},
+	installation_disabled: {
 		kind: 'permission_denied',
-		text: 'The person who created this connection no longer has the role required for this action.',
+		text: 'The EULAB Connect installation is disabled. ' + ASK_ADMIN,
+	},
+	installation_missing: {
+		kind: 'permission_denied',
+		text: 'The EULAB Connect installation of this connection no longer exists.',
+	},
+	identity_disabled: {
+		kind: 'permission_denied',
+		text:
+			AUTHOR_LOST + ': their account is disabled. Create a new connection with an active person.',
+	},
+	identity_provider_disabled: {
+		kind: 'permission_denied',
+		text:
+			AUTHOR_LOST + ': their account is disabled. Create a new connection with an active person.',
+	},
+	identity_provider_missing: {
+		kind: 'permission_denied',
+		text:
+			AUTHOR_LOST +
+			': their account no longer exists. Create a new connection with an active person.',
+	},
+	identity_not_linked: {
+		kind: 'permission_denied',
+		text: AUTHOR_LOST + ': their account is not linked to the installation.',
+	},
+	membership_disabled: {
+		kind: 'permission_denied',
+		text: AUTHOR_LOST + ': they are no longer a member of the installation.',
+	},
+	access_revoked: {
+		kind: 'permission_denied',
+		text: AUTHOR_LOST + ': their access was revoked.',
 	},
 	permission_denied: {
 		kind: 'permission_denied',
-		text: 'The person who created this connection is not allowed to perform this action.',
+		text: AUTHOR_LOST + ': they no longer have the role required for it.',
 	},
-	scope_missing: {
-		kind: 'scope_missing',
-		text: 'This connection does not have the scope required for this action.',
+	role_missing: {
+		kind: 'permission_denied',
+		text: AUTHOR_LOST + ': they no longer have the required role.',
 	},
+	delegation_revoked: {
+		kind: 'connection_revoked',
+		text: 'This connection was revoked in EULAB Connect. Create a new connection and update the credential.',
+	},
+	delegation_expired: {
+		kind: 'connection_expired',
+		text: 'This connection has expired. Rotate it in EULAB Connect and paste the new connection string in the credential.',
+	},
+	delegation_scope_mismatch: {
+		kind: 'permission_denied',
+		text: 'The connection no longer matches its installation. Create a new connection.',
+	},
+	// Limiti e conflitti
 	daily_limit: {
 		kind: 'daily_limit',
 		text: 'The daily sending limit of this connection has been reached. It resets automatically; the limit can be changed in EULAB Connect.',
@@ -99,16 +191,33 @@ const MESSAGES: Record<string, { kind: EulabConnectErrorKind; text: string }> = 
 	},
 };
 
+/** Testo leggibile per un motivo di Connect (`/verify`, `/me` → `current.reason`); `undefined` se sconosciuto o `granted`. */
+export function describeReason(reason: string | null | undefined): string | undefined {
+	return reason ? MESSAGES[reason.toLowerCase()]?.text : undefined;
+}
+
+/** Le funzioni dell'API non ancora disponibili su questa versione di Connect rispondono 501 `n8n_*_not_implemented`. */
+const NOT_IMPLEMENTED = /^n8n_[a-z_]+_not_implemented$/;
+const CODE_LIKE = /^[a-z][a-z0-9_]*$/;
+
 function readBody(body: unknown): { code?: string; text?: string } {
 	if (typeof body === 'string') return { text: body.slice(0, 300) };
 	if (typeof body !== 'object' || body === null) return {};
 	const b = body as N8nErrorBody;
 	const nested = typeof b.error === 'object' && b.error !== null ? b.error : undefined;
-	const code = b.code ?? b.reason ?? nested?.code ?? nested?.reason;
-	const text = b.message ?? nested?.message ?? (typeof b.error === 'string' ? b.error : undefined);
+	const message =
+		b.message ?? nested?.message ?? (typeof b.error === 'string' ? b.error : undefined);
+	// NestJS mette il codice macchina (`connection_revoked`…) nel campo `message`.
+	const explicit = b.code ?? b.reason ?? nested?.code ?? nested?.reason;
+	const code =
+		typeof explicit === 'string'
+			? explicit
+			: typeof message === 'string' && CODE_LIKE.test(message)
+				? message
+				: undefined;
 	return {
-		code: typeof code === 'string' ? code : undefined,
-		text: typeof text === 'string' ? text.slice(0, 300) : undefined,
+		code,
+		text: typeof message === 'string' && message !== code ? message.slice(0, 300) : undefined,
 	};
 }
 
@@ -137,6 +246,14 @@ export function errorFromResponse(
 
 	if (known) {
 		return new EulabConnectError({ ...base, kind: known.kind, message: known.text });
+	}
+	if (code && NOT_IMPLEMENTED.test(code)) {
+		return new EulabConnectError({
+			...base,
+			kind: 'server',
+			message:
+				'This function is not available yet on this EULAB Connect server. Update EULAB Connect or use an earlier version of this node.',
+		});
 	}
 	if (status === 401) {
 		return new EulabConnectError({

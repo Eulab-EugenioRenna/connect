@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
 	EulabConnectError,
+	describeReason,
 	createClient,
 	createClientFromConnectionString,
 	createN8nTransport,
@@ -76,7 +77,7 @@ const readable: Array<[string, number, unknown, string, RegExp]> = [
 		403,
 		{ code: 'role_missing' },
 		'permission_denied',
-		/no longer has the role/,
+		/no longer have the required role/,
 	],
 	['daily limit', 429, { code: 'daily_limit' }, 'daily_limit', /daily sending limit/],
 	[
@@ -96,6 +97,84 @@ const readable: Array<[string, number, unknown, string, RegExp]> = [
 	['402', 402, {}, 'license_expired', /license/],
 	['plain 403', 403, { message: 'Forbidden' }, 'permission_denied', /not allowed/],
 	['404', 404, {}, 'not_found', /could not find/],
+	// Corpi reali di Connect (NestJS: il codice è nel campo `message`)
+	[
+		'nest: revoked',
+		403,
+		{ statusCode: 403, message: 'connection_revoked', error: 'Forbidden' },
+		'connection_revoked',
+		/revoked/,
+	],
+	[
+		'nest: expired',
+		403,
+		{ statusCode: 403, message: 'connection_expired', error: 'Forbidden' },
+		'connection_expired',
+		/expired/,
+	],
+	[
+		'nest: wrong secret',
+		401,
+		{ statusCode: 401, message: 'n8n_credential_invalid', error: 'Unauthorized' },
+		'unauthorized',
+		/connection ID or the secret is wrong/,
+	],
+	[
+		'nest: browser',
+		403,
+		{ statusCode: 403, message: 'server_authorization_required' },
+		'origin_rejected',
+		/only be used from a server/,
+	],
+	[
+		'nest: scope',
+		403,
+		{ statusCode: 403, message: 'scope_not_granted' },
+		'scope_missing',
+		/scope required/,
+	],
+	[
+		'nest: license expired',
+		403,
+		{ statusCode: 403, message: 'license_expired' },
+		'license_expired',
+		/license has expired/,
+	],
+	[
+		'nest: license inactive',
+		403,
+		{ statusCode: 403, message: 'license_inactive' },
+		'license_expired',
+		/not active/,
+	],
+	[
+		'nest: function not bought',
+		403,
+		{ statusCode: 403, message: 'feature_not_purchased' },
+		'license_expired',
+		/does not include/,
+	],
+	[
+		'nest: person disabled',
+		403,
+		{ statusCode: 403, message: 'identity_provider_disabled' },
+		'permission_denied',
+		/account is disabled/,
+	],
+	[
+		'nest: membership ended',
+		403,
+		{ statusCode: 403, message: 'membership_disabled' },
+		'permission_denied',
+		/no longer a member/,
+	],
+	[
+		'nest: not implemented yet',
+		501,
+		{ statusCode: 501, message: 'n8n_actions_not_implemented' },
+		'server',
+		/not available yet/,
+	],
 	['validation', 400, { message: 'chatId mancante' }, 'validation', /chatId mancante/],
 	['409', 409, {}, 'conflict', /Conflict/],
 	['server error', 503, 'bad gateway', 'server', /HTTP 503/],
@@ -309,4 +388,34 @@ test('deriveIdempotencyKey is stable and distinguishes executions, nodes and ite
 		deriveIdempotencyKey({ ...base, itemIndex: 1 }),
 	]);
 	assert.equal(keys.size, 4);
+});
+
+test('describeReason explains the reasons returned by /me and /verify', () => {
+	assert.match(describeReason('license_expired') ?? '', /license has expired/);
+	assert.match(describeReason('access_revoked') ?? '', /access was revoked/);
+	assert.equal(describeReason('granted'), undefined);
+	assert.equal(describeReason(undefined), undefined);
+});
+
+test('me() returns the fields of the real endpoint, including the author rights', async () => {
+	const real = {
+		id: 'c-1',
+		installationId: 'i-1',
+		archiveId: 'a-1',
+		number: '+393331234567',
+		scopes: ['n8n.events', 'n8n.send'],
+		label: 'n8n produzione',
+		status: 'active',
+		expiresAt: '2027-03-01T00:00:00.000Z',
+		lastUsedAt: null,
+		current: { allowed: false, reason: 'license_expired' },
+	};
+	const { server, client } = await setup((_req, reply) => json(reply, 200, real));
+	try {
+		const result = await client.me();
+		assert.equal(result.number, '+393331234567');
+		assert.equal(result.current?.reason, 'license_expired');
+	} finally {
+		await server.close();
+	}
 });

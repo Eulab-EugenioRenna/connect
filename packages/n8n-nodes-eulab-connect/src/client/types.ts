@@ -19,15 +19,20 @@ export interface ConnectionCredentials {
 
 /** `GET /v1/n8n/me` */
 export interface N8nMe {
-	connectionId: string;
+	/** Id della connessione (UUID). */
+	id: string;
 	installationId: string;
-	archiveId: string | null;
-	/** Numero WhatsApp legato alla connessione, se noto. */
-	archiveNumber?: string | null;
+	archiveId: string;
+	/** Numero WhatsApp legato alla connessione. */
+	number: string;
+	label?: string;
 	scopes: N8nScope[];
-	/** ISO 8601; `null` se la connessione non scade. */
-	expiresAt: string | null;
-	createdBy?: string | null;
+	status: 'active' | 'expired' | 'revoked';
+	/** ISO 8601. */
+	expiresAt: string;
+	lastUsedAt?: string | null;
+	/** Diritti attuali di chi ha creato la connessione (licenza, ruolo…): `allowed:false` spiega perché gli invii si fermano. */
+	current?: { allowed: boolean; reason: string };
 }
 
 /** `GET /v1/n8n/sessions` */
