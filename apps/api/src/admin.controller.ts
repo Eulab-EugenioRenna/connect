@@ -13,6 +13,7 @@ import { Database, audit } from './database.js';
 import { parse, uuid, key, name, origin, catalogSchema } from './validation.js';
 import {CatalogService} from './catalog.service.js';
 import { hash, secret, seal } from './security.js';
+import {dropGrants} from './open-registration/grants.js';
 @Controller('v1') @ApiTags('Amministrazione') @ApiBearerAuth() @Admin()
 export class AdminController {
  constructor(private readonly db: Database,private readonly catalogs:CatalogService,@Optional() private readonly sessions?:SessionsService) {}
@@ -70,7 +71,7 @@ if(!(await purgeInstallationWhatsApp(tx,id))){await audit(tx,req.principal.subje
    parse(uuid,id);return this.db.transaction(async tx=>{await tx.query('DELETE FROM assignments WHERE role_id=$1',[id]);if(!(await tx.query('DELETE FROM roles WHERE id=$1 RETURNING id',[id])).rowCount)throw new NotFoundException();await audit(tx,req.principal.subject!,'role.delete',id);return {removed:true};});
  }
  @Delete('memberships/:subject/:customerId') async deleteMembership(@Param('subject') subject:string,@Param('customerId') customerId:string,@Req() req:RequestContext){
-   parse(name,subject);parse(uuid,customerId);return this.db.transaction(async tx=>{await tx.query('DELETE FROM assignments WHERE subject=$1 AND customer_id=$2',[subject,customerId]);await tx.query('DELETE FROM memberships WHERE subject=$1 AND customer_id=$2',[subject,customerId]);await audit(tx,req.principal.subject!,'membership.delete',subject,{customerId});return {removed:true};});
+   parse(name,subject);parse(uuid,customerId);return this.db.transaction(async tx=>{await tx.query('DELETE FROM assignments WHERE subject=$1 AND customer_id=$2',[subject,customerId]);await tx.query('DELETE FROM memberships WHERE subject=$1 AND customer_id=$2',[subject,customerId]);await dropGrants(tx,req.principal.subject!,subject,customerId);await audit(tx,req.principal.subject!,'membership.delete',subject,{customerId});return {removed:true};});
  }
  @Post('customers') @ApiInput(adminCustomerSchema) async customer(@Body() body:unknown,@Req() req:RequestContext) {
    const b=parse(adminCustomerSchema,body),id=randomUUID();

@@ -3,6 +3,7 @@ import type {Database} from '../../api/src/database.js';
 import type {WhatsAppBotService} from '../../api/src/whatsapp-bot.service.js';
 import {interactiveContentSchema} from '../../api/src/whatsapp-interactive.js';
 import {isRegistrationCodeText} from '../../api/src/open-registration/providers.js';
+import {receiveInboundCode} from '../../api/src/inbound-verification/receive.js';
 
 /** Shared by history, ordinary provider messages and normalized interactive callbacks. */
 export async function recordMessage(db:Database,bots:WhatsAppBotService,session:any,m:any,emit:boolean,media?:string){
@@ -10,6 +11,8 @@ export async function recordMessage(db:Database,bots:WhatsAppBotService,session:
  // Codice di verifica della registrazione aperta (EUL-2250): né archivio né evento, il numero del destinatario non deve uscire.
  if(m.fromMe===true&&isRegistrationCodeText(m.body))return;
  if(['buttons_response','list_response','native_flow_response','interactive'].includes(m.type))return;
+ // Codice della verifica in entrata (EUL-2478): serve solo a sapere da quale numero arriva, niente archivio, eventi o bot.
+ if(await receiveInboundCode(db,session,m))return;
  const interactive=interactiveContentSchema.safeParse(m.interactiveContent),chatId=String(m.chatId||(m.fromMe?m.to:m.from)||'');
  if(!chatId)return;
  const direction=m.fromMe===true?'out':m.fromMe===false?'in':'unknown';

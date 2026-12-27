@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Admin, Public, RequestContext } from '../auth.js';
 import { ApiInput } from '../openapi.js';
 import { clientIp } from './client-ip.js';
-import { OpenRegistrationService, blockSchema, configSchema, linkSchema, logoutSchema, resumeSchema, startSchema, verifySchema } from './open-registration.service.js';
+import { OpenRegistrationService, blockSchema, configSchema, grantSchema, linkSchema, logoutSchema, resumeSchema, startSchema, verifySchema } from './open-registration.service.js';
 
 /** Endpoint pubblici (nome + telefono → codice → sessione). I limiti sono in `limits.ts`, via OpenRegistrationGuard. */
 @Controller('v1/open-registration') @ApiTags('Registrazione aperta')
@@ -36,5 +36,8 @@ export class OpenRegistrationAdminController {
   @Put(':id/open-registration') @ApiInput(configSchema) save(@Param('id') id: string, @Body() body: unknown, @Req() req: RequestContext) { return this.service.putConfig(id, body, req.principal.subject!); }
   @Get(':id/open-registration/people') people(@Param('id') id: string, @Query() query: any, @Req() req: RequestContext) { return this.service.people(id, query ?? {}, req.principal.subject!); }
   @Put(':id/open-registration/people/:subject') @ApiInput(blockSchema) block(@Param('id') id: string, @Param('subject') subject: string, @Body() body: unknown, @Req() req: RequestContext) { return this.service.setBlocked(id, subject, body, req.principal.subject!); }
+  /** Funzioni non apribili a una sola persona: le dà e le toglie solo l'admin. */
+  @Get(':id/open-registration/people/:subject/functions') functions(@Param('id') id: string, @Param('subject') subject: string) { return this.service.personFunctions(id, subject); }
+  @Put(':id/open-registration/people/:subject/functions') @ApiInput(grantSchema) grant(@Param('id') id: string, @Param('subject') subject: string, @Body() body: unknown, @Req() req: RequestContext) { return this.service.setPersonFunctions(id, subject, body, req.principal.subject!); }
   @Delete(':id/open-registration/people/:subject') remove(@Param('id') id: string, @Param('subject') subject: string, @Req() req: RequestContext) { return this.service.remove(id, subject, req.principal.subject!); }
 }

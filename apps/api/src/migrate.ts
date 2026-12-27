@@ -116,6 +116,14 @@ try {
       await db.query(await readFile('infra/postgres/027-n8n-connections.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('027')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='029'")).rowCount) {
+      await db.query(await readFile('infra/postgres/029-n8n-message-commands.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('029')");
+    }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='030'")).rowCount) {
+      await db.query(await readFile('infra/postgres/030-funzioni-identita-e-verifica-in-entrata.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('030')");
+    }
   });
-  console.log('Migrazioni 001–027 verificate');
+  console.log('Migrazioni verificate (ultima: 030)');
 } finally { await database.onModuleDestroy(); }

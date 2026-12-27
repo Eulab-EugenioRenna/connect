@@ -15,7 +15,7 @@ export function delegationView(d:any):AutomationDelegation{
 export function outboxView(o:any):DelegatedMessageStatus{
  return {id:o.id,sessionId:o.session_id,state:o.state,providerId:o.provider_id||null,error:o.error||null,createdAt:new Date(o.created_at).toISOString()};
 }
-function withdrawalView(o:any):DelegatedMessageWithdrawal{
+export function withdrawalView(o:any):DelegatedMessageWithdrawal{
  const message=outboxView(o);
  switch(message.state){
   case 'cancelled':return {outcome:message.error==='command_withdrawn'?'withdrawn':'already_terminal',message:{...message,state:'cancelled'}};
@@ -23,6 +23,15 @@ function withdrawalView(o:any):DelegatedMessageWithdrawal{
   case 'sending':case 'sent':case 'uncertain':return {outcome:'effect_started',message:{...message,state:message.state}};
   default:throw new Error('WITHDRAWAL_NOT_TERMINAL');
  }
+}
+// Both enqueue and the runner validate a current, locked connection using persisted identity only.
+export function n8nSendDenial(c:any,installationId:string,actor:string,revision:number|undefined){
+ if(!c||c.installation_id!==installationId||c.actor!==actor)return 'connection_scope_mismatch';
+ if(c.revoked_at)return 'connection_revoked';
+ if(new Date(c.expires_at).getTime()<=Date.now())return 'connection_expired';
+ if(c.revision!==revision)return 'connection_rotated';
+ if(!c.scopes.includes('n8n.send'))return 'scope_not_granted';
+ return null;
 }
 @Injectable()
 export class AutomationService {
@@ -40,6 +49,22 @@ export class AutomationService {
   // Never carry an admin bypass, role snapshot or UI token into a durable delegation.
   for(const permission of d.functions){const result=await policy.check(p,d.installation_id,permission);if(!result.allowed)return result;}
   return {allowed:true,reason:'granted'};
+ }
+ async currentN8n(c:any,tx:PoolClient):Promise<AutomationVerification>{
+  const served=await tx.query('SELECT 1 FROM wa_archives WHERE id=$1 AND wa_archive_serves(id,$2::uuid)',[c.archive_id,c.installation_id]);
+  if(!served.rows.length)return {allowed:false,reason:'archive_scope_mismatch'};
+  const rights=await this.current({...c,functions:['whatsapp.manage','whatsapp.send']},tx);
+  return rights.reason==='delegation_expired'?{allowed:false,reason:'connection_expired'}:rights;
+ }
+ /** Runner only: never replace revoked/rotated n8n credentials with another authority. */
+ async authorizedN8nOutbox(o:any,tx:PoolClient):Promise<AutomationVerification>{
+  const c=(await tx.query('SELECT * FROM n8n_connections WHERE id=$1 FOR UPDATE',[o.n8n_connection_id])).rows[0];
+  const denial=n8nSendDenial(c,o.installation_id,o.actor,o.n8n_connection_revision);
+  if(denial)return {allowed:false,reason:denial};
+  const rights=await this.currentN8n(c,tx);if(!rights.allowed)return rights;
+  const session=await tx.query(`SELECT 1 FROM wa_sessions WHERE id=$1 AND archive_id=$2 AND wa_serves(id,$3::uuid)
+   AND state='connected' AND closed_at IS NULL AND NOT delete_requested`,[o.session_id,c.archive_id,c.installation_id]);
+  return session.rows.length?rights:{allowed:false,reason:'session_scope_mismatch'};
  }
  private async requireCurrent(d:any,tx?:PoolClient){const result=await this.current(d,tx);if(!result.allowed)throw new ForbiddenException(result.reason);}
  async create(i:string,p:Principal,input:DelegationInput,key:string){

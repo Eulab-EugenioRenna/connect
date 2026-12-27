@@ -12,6 +12,15 @@ import {ProviderRejected,NotSent,NotOnWhatsApp,Unconfirmed,providerReason} from 
 export const outboxRetry={attempts:6,delaySeconds:[20,60,120,300,600]};
 const pause=(attempt:number)=>outboxRetry.delaySeconds[Math.min(attempt,outboxRetry.delaySeconds.length)-1];
 
+// Enter the provider's per-session send line before checking n8n credentials, not while another send is ahead of us.
+const providerLine=new Map<string,Promise<unknown>>();
+async function inProviderLine<T>(sessionId:string,run:()=>Promise<T>):Promise<T>{
+ const previous=providerLine.get(sessionId);
+ const current=(previous??Promise.resolve()).catch(()=>undefined).then(run);
+ providerLine.set(sessionId,current);
+ try{return await current;}finally{if(providerLine.get(sessionId)===current)providerLine.delete(sessionId);}
+}
+
 /** A queue item carries only the persisted outbox ID. Only a send verified as not sent is retried. */
 export async function runOutbox(db:Database,id:string,runner:string,getEffect: (sessionId:string)=>Promise<((payload:any)=>Promise<string>)|undefined>,automations=new AutomationService(db,new IdentitiesService(db))){
  try{return await runOutboxItem(db,id,runner,getEffect,automations);}
@@ -29,15 +38,19 @@ async function runOutboxItem(db:Database,id:string,runner:string,getEffect: (ses
  const [initial]=await db.query('SELECT o.*,s.runner_id FROM outbox o JOIN wa_sessions s ON s.id=o.session_id WHERE o.id=$1',[id]);
  if(!initial||initial.state!=='queued'||initial.runner_id!==runner)return;
  if(initial.not_before&&new Date(initial.not_before).getTime()>Date.now())return;
- const send=await getEffect(initial.session_id);if(!send)throw new Error('SESSION_NOT_READY');
+ const send=await getEffect(initial.session_id);if(!send&&!initial.n8n_connection_id)throw new Error('SESSION_NOT_READY');
  const policy=new Authorization(db),bots=new WhatsAppBotService(db,policy);
  const claimed=await db.transaction(async tx=>{
-  // Lock delegation before outbox, same order as revoke/enqueue, to avoid a revoke/claim deadlock.
-  if(initial.delegation_id)await tx.query('SELECT id FROM automation_delegations WHERE id=$1 FOR UPDATE',[initial.delegation_id]);
-  const o=(await tx.query('SELECT o.*,s.state AS session_state,s.closed_at,s.delete_requested,i.enabled AS installation_enabled FROM outbox o JOIN wa_sessions s ON s.id=o.session_id JOIN installations i ON i.id=o.installation_id WHERE o.id=$1 FOR UPDATE OF o',[id])).rows[0];
+  // Lock the authority before outbox, in the same order as enqueue/withdraw.
+  if(initial.n8n_connection_id)await tx.query('SELECT id FROM n8n_connections WHERE id=$1 FOR UPDATE',[initial.n8n_connection_id]);
+  else if(initial.delegation_id)await tx.query('SELECT id FROM automation_delegations WHERE id=$1 FOR UPDATE',[initial.delegation_id]);
+  const o=(await tx.query("SELECT o.*,s.state AS session_state,s.closed_at,s.delete_requested,i.enabled AS installation_enabled FROM outbox o JOIN wa_sessions s ON s.id=o.session_id JOIN installations i ON i.id=o.installation_id WHERE o.id=$1 AND o.state='queued' FOR UPDATE OF o",[id])).rows[0];
   if(!o||o.state!=='queued')return;
-  let allowed=false;
-  if(o.delegation_id){allowed=await automations.authorizedOutbox(o,tx);}
+  let allowed=false,denial='authorization_revoked';
+  if(o.n8n_connection_id){
+   const result=await automations.authorizedN8nOutbox(o,tx);
+   allowed=result.allowed;if(!allowed)denial=result.reason;
+  }else if(o.delegation_id){allowed=await automations.authorizedOutbox(o,tx);}
   else if(o.bot_archive_id){
    const bot=(await tx.query('SELECT actor,technical_admin,revision,enabled FROM wa_bots WHERE archive_id=$1',[o.bot_archive_id])).rows[0];
    allowed=!!bot&&bot.enabled&&bot.revision===o.bot_revision&&await bots.authorized(bot,o.installation_id,tx);
@@ -51,19 +64,39 @@ async function runOutboxItem(db:Database,id:string,runner:string,getEffect: (ses
    const txPolicy=new Authorization({query:async(sql:string,params:unknown[]=[]) => (await tx.query(sql,params)).rows} as Database);
    allowed=o.installation_enabled&&current.active&&current.sub===o.actor&&(technical||(await txPolicy.check({subject:o.actor,admin:false,technician:false,server:true,installationId:o.installation_id},o.installation_id,'whatsapp.send')).allowed);
   }
-  if(!allowed||o.session_state!=='connected'||o.closed_at||o.delete_requested){await tx.query("UPDATE outbox SET state='cancelled',error='authorization_revoked' WHERE id=$1 AND state='queued'",[id]);return;}
+  if(!allowed||o.session_state!=='connected'||o.closed_at||o.delete_requested){await tx.query("UPDATE outbox SET state='cancelled',error=$2 WHERE id=$1 AND state='queued'",[id,denial]);return;}
+  if(!send)throw new Error('SESSION_NOT_READY');
   const updated=await tx.query("UPDATE outbox SET state='sending' WHERE id=$1 AND state='queued' AND (bot_archive_id IS NULL OR EXISTS(SELECT 1 FROM wa_bots b WHERE b.archive_id=outbox.bot_archive_id AND b.enabled AND b.revision=outbox.bot_revision)) RETURNING id",[id]);
   if(updated.rowCount)return o;
  });
  if(!claimed)return;
  try{
-  // Lease and durable authorization are checked again immediately before the provider boundary.
-  const effect=await getEffect(claimed.session_id);if(!effect)throw new Error('SESSION_OWNER_LOST');
-  if(claimed.delegation_id){
-   const allowed=await db.transaction(tx=>automations.authorizedOutbox(claimed,tx));
-   if(!allowed){await db.query("UPDATE outbox SET state='cancelled',error='authorization_revoked' WHERE id=$1 AND state='sending'",[id]);return;}
-  }
-  const providerId=await effect(claimed.payload);
+  const providerId=await inProviderLine(claimed.session_id,async()=>{
+   // Check the lease and durable authorization at the provider boundary, after waiting in line.
+   const effect=await getEffect(claimed.session_id);if(!effect)throw new Error('SESSION_OWNER_LOST');
+   if(claimed.n8n_connection_id){
+    const dispatch=await db.transaction(async tx=>{
+     const rights=await automations.authorizedN8nOutbox(claimed,tx);
+     if(!rights.allowed){
+      await tx.query("UPDATE outbox SET state='cancelled',error=$2 WHERE id=$1 AND state='sending'",[id,rights.reason]);
+      return;
+     }
+     const active=await tx.query("SELECT id FROM outbox WHERE id=$1 AND state='sending' FOR UPDATE",[id]);
+     if(!active.rows.length)return;
+     // Initiate dispatch while the connection lock still orders it against revoke/rotate.
+     // Do not hold the transaction open waiting for the provider's acknowledgement.
+     const confirmation=effect(claimed.payload);
+     void confirmation.catch(()=>undefined);
+     return {confirmation};
+    });
+    return dispatch?.confirmation;
+   }else if(claimed.delegation_id){
+    const allowed=await db.transaction(tx=>automations.authorizedOutbox(claimed,tx));
+    if(!allowed){await db.query("UPDATE outbox SET state='cancelled',error='authorization_revoked' WHERE id=$1 AND state='sending'",[id]);return;}
+   }
+   return effect(claimed.payload);
+  });
+  if(providerId===undefined)return;
   // Provider success and its signed event are one commit. A lost commit response stays sent or uncertain.
   await markSent(db,claimed,providerId,'sending');
   return {outbox:claimed,providerId};
@@ -118,7 +151,11 @@ export async function reconcileOutbox(db:Database,runner:string,ackOf:(sessionId
  for(const o of rows){
   const ack=await ackOf(o.session_id,o.provider_id);
   if(ack!==null&&ack>=1){await markSent(db,o,o.provider_id,'uncertain');console.warn(JSON.stringify({component:'outbox',level:'info',message:'outbox_confirmed_later',outboxId:o.id,ack}));}
-  else if(ack!==null&&ack<0)await notSent(db,o.id,'uncertain',(o.attempts??0)+1,'WHATSAPP_ACK_ERROR');
+  else if(ack!==null&&ack<0){
+   // n8n never automatically requeues a command that has been reported as uncertain.
+   if(o.n8n_connection_id)await db.query("UPDATE outbox SET state='failed',error='not_sent: WHATSAPP_ACK_ERROR' WHERE id=$1 AND state='uncertain'",[o.id]);
+   else await notSent(db,o.id,'uncertain',(o.attempts??0)+1,'WHATSAPP_ACK_ERROR');
+  }
  }
 }
 /** Reclaiming a process never reclaims an effect: both pre/post-effect crashes stay uncertain. */

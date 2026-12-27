@@ -2,10 +2,14 @@ import { Inject, Injectable, ForbiddenException } from '@nestjs/common';
 import { Database } from './database.js';
 import { Principal } from './auth.js';
 import { decision } from './policy.js';
-import { isReservedFunction } from './open-registration/reserved-functions.js';
+import { isPlatformFunction, isReservedFunction } from './open-registration/reserved-functions.js';
 const openFunctions=(f:{openFunctions?:unknown;open_functions?:unknown}):string[]=>{const v=f.openFunctions??f.open_functions;return Array.isArray(v)?v.map(String).filter(k=>!isReservedFunction(k)):[];};
-/** L'identità aperta vale solo per la propria app, a registrazione attiva e non bloccata, e solo per le funzioni apribili. */
-function openScope(f:any,permission:string){return f.openApp===f.appId&&f.openEnabled&&!f.openBlocked&&openFunctions(f).includes(permission);}
+/**
+ * L'identità aperta vale solo per la propria app, a registrazione attiva e non bloccata, e solo per le funzioni apribili
+ * o per quelle che l'admin ha dato proprio a lei per quel cliente (`open_identity_functions`).
+ */
+function openScope(f:any,permission:string){return f.openApp===f.appId&&f.openEnabled&&!f.openBlocked&&(openFunctions(f).includes(permission)||directGrant(f,permission));}
+const directGrant=(f:{direct?:unknown},permission:string)=>!!f.direct&&!isPlatformFunction(permission);
 @Injectable()
 export class Authorization {
   constructor(@Inject(Database) private readonly db: Pick<Database,'query'>) {}
@@ -17,7 +21,8 @@ export class Authorization {
       EXISTS(SELECT 1 FROM app_access_revocations rv WHERE rv.customer_id=i.customer_id AND rv.app_id=i.app_id AND rv.subject=$2) AS "accessRevoked", l.state AS "licenseState", l.expires_at AS "expiresAt",
       COALESCE(e.purchased,false) AS purchased, COALESCE(e.enabled,false) AS "featureEnabled", COALESCE(f.active AND perm.active,false) AS "catalogActive",
       EXISTS(SELECT 1 FROM assignments a JOIN roles r ON r.id=a.role_id JOIN role_permissions rp ON rp.role_id=r.id
-        WHERE a.subject=$2 AND a.customer_id=i.customer_id AND r.app_id=i.app_id AND rp.app_id=i.app_id AND rp.permission_key=$3) AS "permissionGranted"
+        WHERE a.subject=$2 AND a.customer_id=i.customer_id AND r.app_id=i.app_id AND rp.app_id=i.app_id AND rp.permission_key=$3) AS "permissionGranted",
+      EXISTS(SELECT 1 FROM open_identity_functions g WHERE g.subject=$2 AND g.customer_id=i.customer_id AND g.app_id=i.app_id AND g.permission_key=$3) AS direct
       FROM installations i LEFT JOIN identities u ON u.subject=$2 LEFT JOIN memberships m ON m.subject=$2 AND m.customer_id=i.customer_id
       LEFT JOIN open_identities oi ON oi.subject=$2 LEFT JOIN applications oa ON oa.id=oi.app_id
       LEFT JOIN local_links lk ON lk.installation_id=i.id AND lk.subject=$2
@@ -26,8 +31,8 @@ export class Authorization {
       LEFT JOIN features f ON f.app_id=i.app_id AND f.key=perm.feature_key
       LEFT JOIN entitlements e ON e.customer_id=i.customer_id AND e.app_id=i.app_id AND e.feature_key=f.key WHERE i.id=$1`,[installationId,p.subject,permission]);
     if (!f) return { allowed:false, reason:'installation_missing' };
-    const d = decision(f);
-    // Identità della registrazione aperta: solo la sua app, solo se la registrazione è attiva e solo le funzioni apribili, qualunque ruolo le sia stato assegnato.
+    const d = decision({ ...f, permissionGranted: f.permissionGranted || directGrant(f, permission) });
+    // Identità della registrazione aperta: solo la sua app, solo se la registrazione è attiva e solo le funzioni apribili o date a lei, qualunque ruolo le sia stato assegnato.
     if (d.allowed && f.openApp && !openScope(f, permission)) return { allowed:false, reason:'open_registration_scope' };
     return d;
   }
@@ -44,9 +49,9 @@ export class Authorization {
       [p.admin||i?.license_state==='active'||billingOnly,'license_inactive'],[p.admin||billingOnly||!i?.expires_at||new Date(i.expires_at)>new Date(),'license_expired']
     ];
     const denied=checks.find(([ok])=>!ok),canLogin=!denied;
-    const functions=canLogin&&!billingOnly?await this.db.query(`SELECT p.key,p.name FROM permissions p JOIN features f ON f.app_id=p.app_id AND f.key=p.feature_key WHERE p.app_id=$1 AND p.active=true AND f.active=true AND ($4 OR (EXISTS(SELECT 1 FROM installations i JOIN entitlements e ON e.customer_id=i.customer_id AND e.app_id=i.app_id AND e.feature_key=p.feature_key WHERE i.id=$2 AND e.purchased=true AND e.enabled=true) AND EXISTS(SELECT 1 FROM assignments a JOIN roles r ON r.id=a.role_id JOIN role_permissions rp ON rp.role_id=r.id AND rp.app_id=r.app_id JOIN installations i ON i.id=$2 WHERE a.subject=$3 AND a.customer_id=i.customer_id AND a.app_id=i.app_id AND rp.permission_key=p.key))) ORDER BY p.name,p.key`,[i.app_id,installationId,p.subject,p.admin]):[];
-    if(i?.open_app)functions.splice(0,functions.length,...functions.filter((f:any)=>openFunctions(i).includes(f.key)));
-    return {installationId,appId:i?.app_id||null,subject:p.subject||null,localUserId:i?.local_user_id||null,canLogin,reason:denied?.[1]||(p.admin?'technical_admin':billingOnly?'billing_only':'granted'),functions,catalogVersion:i?.catalog_version||0,functionsStatus:!i?.catalog_source_version?(i?.catalog_version?'last_valid':'pending'):(i?.catalog_sync_error?'last_valid':'ready')};
+    const functions=canLogin&&!billingOnly?await this.db.query(`SELECT p.key,p.name,EXISTS(SELECT 1 FROM open_identity_functions g JOIN installations gi ON gi.customer_id=g.customer_id AND gi.app_id=g.app_id WHERE gi.id=$2 AND g.subject=$3 AND g.permission_key=p.key) AS direct FROM permissions p JOIN features f ON f.app_id=p.app_id AND f.key=p.feature_key WHERE p.app_id=$1 AND p.active=true AND f.active=true AND ($4 OR (EXISTS(SELECT 1 FROM installations i JOIN entitlements e ON e.customer_id=i.customer_id AND e.app_id=i.app_id AND e.feature_key=p.feature_key WHERE i.id=$2 AND e.purchased=true AND e.enabled=true) AND (EXISTS(SELECT 1 FROM open_identity_functions g JOIN installations gi ON gi.customer_id=g.customer_id AND gi.app_id=g.app_id WHERE gi.id=$2 AND g.subject=$3 AND g.permission_key=p.key) OR EXISTS(SELECT 1 FROM assignments a JOIN roles r ON r.id=a.role_id JOIN role_permissions rp ON rp.role_id=r.id AND rp.app_id=r.app_id JOIN installations i ON i.id=$2 WHERE a.subject=$3 AND a.customer_id=i.customer_id AND a.app_id=i.app_id AND rp.permission_key=p.key)))) ORDER BY p.name,p.key`,[i.app_id,installationId,p.subject,p.admin]):[];
+    const visible=functions.filter((f:any)=>!i?.open_app||openFunctions(i).includes(f.key)||directGrant(f,f.key)).map((f:any)=>({key:f.key,name:f.name}));
+    return {installationId,appId:i?.app_id||null,subject:p.subject||null,localUserId:i?.local_user_id||null,canLogin,reason:denied?.[1]||(p.admin?'technical_admin':billingOnly?'billing_only':'granted'),functions:visible,catalogVersion:i?.catalog_version||0,functionsStatus:!i?.catalog_source_version?(i?.catalog_version?'last_valid':'pending'):(i?.catalog_sync_error?'last_valid':'ready')};
   }
   async require(p: Principal, installationId: string, permission: string) {
     const result = await this.check(p,installationId,permission);
