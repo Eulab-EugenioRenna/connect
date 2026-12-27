@@ -1,0 +1,129 @@
+# Stack di prova dell'integrazione n8n. Si avvia solo con `node tests/n8n-e2e/run.mjs`.
+# La rete è `internal`: nessun contenitore esce su Internet, quindi nessun messaggio reale può partire.
+# 203.0.113.0/24 (TEST-NET-3) non è instradabile, ma supera il controllo «solo IPv4 pubblico» di Connect:
+# la registrazione e la consegna dei webhook si provano con il codice di produzione, senza deroghe.
+name: eulab-n8n-e2e
+
+x-connect: &connect
+  image: node:22.22.3-bookworm
+  working_dir: /connect
+  init: true
+  volumes: &connect-volumes
+    - ../..:/connect:ro
+    - ./.tmp/certs:/certs:ro
+    - state:/state
+  environment: &connect-env
+    DATABASE_URL: postgres://connect:connect-e2e@postgres:5432/connect
+    REDIS_URL: redis://redis:6379
+    DATA_ENCRYPTION_KEY: ${E2E_DATA_KEY:?}
+    MIGRATION_ENCRYPTION_KEY: ${E2E_MIGRATION_KEY:?}
+    ONBOARDING_PASSWORD_TTL_SECONDS: '86400'
+    OIDC_ISSUER: http://identity:8080/realms/eulab
+    OIDC_INTERNAL_ISSUER: http://identity:8080/realms/eulab
+    OIDC_JWKS_URL: http://identity:8080/realms/eulab/protocol/openid-connect/certs
+    OIDC_CLIENT_SECRET: e2e-only
+    OIDC_IDENTITY_ADMIN_SECRET: e2e-only
+    NODE_EXTRA_CA_CERTS: /certs/ca.pem
+  networks: [e2e]
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment: {POSTGRES_USER: connect, POSTGRES_PASSWORD: connect-e2e, POSTGRES_DB: connect}
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck: {test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U connect'], interval: 2s, retries: 60}
+    networks: [e2e]
+  redis:
+    image: redis:7-alpine
+    healthcheck: {test: [CMD, redis-cli, ping], interval: 2s, retries: 60}
+    networks: [e2e]
+  identity:
+    <<: *connect
+    command: [node, tests/n8n-e2e/fake-identity.mjs]
+  migrate:
+    <<: *connect
+    command: [node, dist/server/apps/api/src/migrate.js]
+    depends_on: {postgres: {condition: service_healthy}}
+  api:
+    <<: *connect
+    command: [node, dist/server/apps/api/src/main.js]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+      identity: {condition: service_started}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/v1/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 2s
+      retries: 60
+  runner:
+    <<: *connect
+    # Il runner vero; solo il provider WhatsApp è sostituito (sim-runner.mjs → fake-openwa.mjs).
+    command: [node, --import, ./tests/n8n-e2e/sim-runner.mjs, dist/server/apps/runner/src/main.js]
+    environment:
+      <<: *connect-env
+      RUNNER_ID: sim
+      OPENWA_PROFILE_DIR: /tmp/profiles
+    depends_on:
+      api: {condition: service_healthy}
+  proxy:
+    <<: *connect
+    command: [node, tests/n8n-e2e/proxy.mjs]
+    networks:
+      e2e: {aliases: [n8n.e2e.test, connect.e2e.test]}
+  install:
+    # Installazione del pacchetto come in docs/N8N.md § 2. npm interroga il registro per la dipendenza peer
+    # anche con --omit=peer: questo solo passo usa la rete di Docker, prima che lo stack di prova sia in uso.
+    image: n8nio/n8n:${N8N_VERSION:?}
+    profiles: [tools]
+    network_mode: bridge
+    entrypoint: [sh, -c]
+    command: ['mkdir -p ~/.n8n/nodes && cd ~/.n8n/nodes && npm install /pkg/n8n-nodes-eulab-connect-0.1.0.tgz --omit=peer --no-audit --no-fund && ls node_modules']
+    volumes:
+      - n8n-data:/home/node/.n8n
+      - ./.tmp/pkg:/pkg:ro
+  n8n:
+    image: n8nio/n8n:${N8N_VERSION:?}
+    environment:
+      N8N_ENCRYPTION_KEY: e2e-only-encryption-key
+      N8N_PROTOCOL: http
+      N8N_PORT: '5678'
+      N8N_PROXY_HOPS: '1'
+      N8N_SECURE_COOKIE: 'false'
+      # n8n 3 vuole N8N_WEBHOOK_URL; le versioni precedenti leggono WEBHOOK_URL.
+      WEBHOOK_URL: https://n8n.e2e.test/
+      N8N_WEBHOOK_URL: https://n8n.e2e.test/
+      NODE_EXTRA_CA_CERTS: /certs/ca.pem
+      N8N_DIAGNOSTICS_ENABLED: 'false'
+      N8N_VERSION_NOTIFICATIONS_ENABLED: 'false'
+      N8N_TEMPLATES_ENABLED: 'false'
+      N8N_PERSONALIZATION_ENABLED: 'false'
+      N8N_LOG_LEVEL: info
+      GENERIC_TIMEZONE: Europe/Rome
+      TZ: Europe/Rome
+    volumes:
+      - n8n-data:/home/node/.n8n
+      - ./.tmp/certs:/certs:ro
+      - ../../examples/n8n:/flows/templates:ro
+      - ${E2E_PDG_DIR:?}:/flows/pdg:ro
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:5678/healthz/readiness').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 3s
+      retries: 80
+    networks: [e2e]
+  driver:
+    <<: *connect
+    profiles: [tools]
+    volumes:
+      - ../..:/connect:ro
+      - ./.tmp/certs:/certs:ro
+      - state:/state
+      - ${E2E_PDG_DIR:?}:/flows/pdg:ro
+
+volumes:
+  n8n-data:
+  state:
+
+networks:
+  e2e:
+    internal: true
+    ipam: {config: [{subnet: 203.0.113.0/24}]}
