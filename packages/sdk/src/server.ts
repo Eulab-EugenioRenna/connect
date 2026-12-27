@@ -132,6 +132,10 @@ export class ConnectServer {
  mirrorUser(user:LocalUserProfile){return this.request<MirroredUser>('/v1/users/mirror','POST',user);}
  /** Registrazione aperta, passaggio dalla riserva: per i numeri che l'app già conosce restituisce l'identificativo opaco (`localUserId`) di chi è registrato in questa app, altrimenti `null`. Fino a 200 numeri per chiamata. */
  openRegistrationLink(phones:string[]){return this.request<{items:{phone:string;localUserId:string|null}[]}>('/v1/open-registration/link','POST',{phones});}
+ /** Verifica in entrata: codice monouso che la persona manda dal suo WhatsApp a `whatsappNumber`. Spenta finché l'admin non la accende. */
+ createInboundVerification(){return this.request<{code:string;whatsappNumber:string;expiresAt:string}>('/v1/inbound-verification','POST',{});}
+ /** Da quale numero è arrivato il codice. Il numero si riceve una volta sola; `number_hidden` = WhatsApp non lo ha dato. */
+ inboundVerificationResult(code:string){return this.request<{status:'pending'|'number_hidden'|'expired'}|{status:'received';phone:string}>('/v1/inbound-verification/result','POST',{code});}
  async mirrorApplicationUser(accessToken:string,user:ApplicationMirrorInput){
   try{return await this.request<ApplicationTeamUserResult>('/v1/users/mirror','POST',user,accessToken);}
   catch(error){if(error instanceof ConnectApiError)throw error;throw new ConnectApiError(0,{code:'mirror_outcome_uncertain',message:'Esito incerto: verifica e riprendi esplicitamente sullo stesso ID locale'});}

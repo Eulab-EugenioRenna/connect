@@ -10,7 +10,7 @@ import { codeHash, newCode, opaqueId, phoneHash, sameHash } from './crypto.js';
 import { ensureGuestRole, syncGuestPermissions } from './guest-role.js';
 import { maskPhone, normalizePhone } from './phone.js';
 import { SYSTEM_PURPOSE, scrubStaleRegistrationCodes } from './providers.js';
-import { isReservedFunction } from './reserved-functions.js';
+import { isPlatformFunction, isReservedFunction } from './reserved-functions.js';
 import { PHONE_VERIFIER, type PhoneVerifier, createPhoneVerifier } from './verifier.js';
 
 export const CODE_TTL_MS = 10 * 60_000;
@@ -47,6 +47,8 @@ export const logoutSchema = resumeSchema;
 export const linkSchema = z.object({ phones: z.array(z.string().min(5).max(40)).min(1).max(200) }).strict();
 export const configSchema = z.object({ enabled: z.boolean(), functions: z.array(key).max(200), dailyCap: z.number().int().min(0).max(100000), retentionMonths: z.number().int().min(1).max(120).optional() }).strict();
 export const blockSchema = z.object({ blocked: z.boolean() }).strict();
+/** L'elenco completo delle funzioni date a quella persona per quel cliente: ciò che manca viene tolto. */
+export const grantSchema = z.object({ customerId: uuid, functions: z.array(key).max(200) }).strict();
 
 const INVALID = 'Codice non valido o scaduto';
 const INACTIVE = 'Registrazione aperta non attiva per questa app';
@@ -349,6 +351,46 @@ export class OpenRegistrationService implements OnApplicationBootstrap, OnModule
       await audit(tx as any, actor, b.blocked ? 'open_registration.block' : 'open_registration.unblock', subject, { appId });
     });
     return { subject, blocked: b.blocked };
+  }
+
+  /** Funzioni date alla singola persona (EUL-2478) e chi le ha date, per ogni cliente in cui è registrata. */
+  async personFunctions(appId: string, subject: string) {
+    await this.person(appId, subject);
+    const rows = await this.db.query(
+      `SELECT DISTINCT c.id AS "customerId",c.name AS "customerName",g.permission_key AS key,g.granted_by AS "grantedBy",g.granted_at AS "grantedAt"
+       FROM local_links lk JOIN installations i ON i.id=lk.installation_id AND i.app_id=$2 JOIN customers c ON c.id=i.customer_id
+       LEFT JOIN open_identity_functions g ON g.subject=lk.subject AND g.customer_id=c.id
+       WHERE lk.subject=$1 ORDER BY c.name,c.id,g.permission_key`, [subject, appId]);
+    type Customer = { customerId: string; customerName: string; functions: { key: string; grantedBy: string; grantedAt: string }[] };
+    const customers = new Map<string, Customer>();
+    for (const r of rows) {
+      const c: Customer = customers.get(r.customerId) ?? { customerId: r.customerId, customerName: r.customerName, functions: [] };
+      if (r.key) c.functions.push({ key: r.key, grantedBy: r.grantedBy, grantedAt: r.grantedAt });
+      customers.set(r.customerId, c);
+    }
+    const catalog = await this.db.query(`SELECT p.key,p.name FROM permissions p JOIN features f ON f.app_id=p.app_id AND f.key=p.feature_key WHERE p.app_id=$1 AND p.active AND f.active ORDER BY p.name,p.key`, [appId]);
+    return { subject, available: catalog.filter((p: any) => !isPlatformFunction(p.key)), customers: [...customers.values()] };
+  }
+
+  async setPersonFunctions(appId: string, subject: string, body: unknown, actor: string) {
+    const b = parse(grantSchema, body);
+    await this.person(appId, subject);
+    const functions = [...new Set(b.functions)];
+    await this.db.transaction(async tx => {
+      // La riga della persona serializza due modifiche insieme.
+      await tx.query('SELECT 1 FROM open_identities WHERE subject=$1 FOR UPDATE', [subject]);
+      const linked = (await tx.query('SELECT 1 FROM local_links lk JOIN installations i ON i.id=lk.installation_id WHERE lk.subject=$1 AND i.customer_id=$2 AND i.app_id=$3', [subject, b.customerId, appId])).rows.length;
+      if (!linked) throw new NotFoundException('Persona non registrata presso questo cliente');
+      const valid = (await tx.query(`SELECT p.key FROM permissions p JOIN features f ON f.app_id=p.app_id AND f.key=p.feature_key WHERE p.app_id=$1 AND p.active AND f.active AND p.key IN (SELECT jsonb_array_elements_text($2::jsonb))`, [appId, JSON.stringify(functions)])).rows.map(r => r.key);
+      const refused = functions.filter(f => !valid.includes(f) || isPlatformFunction(f));
+      if (refused.length) throw new BadRequestException('Funzioni non assegnabili: ' + refused.join(', '));
+      const current: string[] = (await tx.query('SELECT permission_key FROM open_identity_functions WHERE subject=$1 AND customer_id=$2', [subject, b.customerId])).rows.map(r => r.permission_key);
+      const added = functions.filter(f => !current.includes(f)).sort(), removed = current.filter(f => !functions.includes(f)).sort();
+      for (const f of removed) await tx.query('DELETE FROM open_identity_functions WHERE subject=$1 AND customer_id=$2 AND permission_key=$3', [subject, b.customerId, f]);
+      for (const f of added) await tx.query('INSERT INTO open_identity_functions(subject,customer_id,app_id,permission_key,granted_by) VALUES($1,$2,$3,$4,$5)', [subject, b.customerId, appId, f, actor]);
+      if (added.length || removed.length) await audit(tx as any, actor, 'open_registration.functions', subject, { appId, customerId: b.customerId, added, removed });
+    });
+    return this.personFunctions(appId, subject);
   }
 
   /** Cancella identità e numero: dal provider, da Connect e dalle sfide pendenti. Non si torna indietro. */

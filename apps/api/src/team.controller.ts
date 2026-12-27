@@ -8,6 +8,7 @@ import {Database,audit} from './database.js';
 import {ApiInput} from './openapi.js';
 import {parse,name,key,uuid} from './validation.js';
 import {TeamPolicy} from './team-policy.js';
+import {dropGrants} from './open-registration/grants.js';
 import type {TeamContext as Context,TeamDelegation as Delegation} from './team-policy.js';
 
 const roleSchema=z.object({name:z.string().trim().min(1).max(200),permissions:z.array(key).max(1000)}).strict();
@@ -122,6 +123,7 @@ export class TeamController {
    await tx.query('DELETE FROM assignments WHERE subject=$1 AND customer_id=$2 AND app_id=$3',[subject,c.customerId,c.appId]);
    await tx.query(`INSERT INTO app_access_revocations(customer_id,app_id,subject,revoked_by) VALUES($1,$2,$3,$4)
     ON CONFLICT(customer_id,app_id,subject) DO UPDATE SET revoked_at=now(),revoked_by=$4`,[c.customerId,c.appId,subject,c.subject]);
+   await dropGrants(tx,c.subject,subject,c.customerId,c.appId);
    await audit(tx,c.subject,'team.user.revoke',subject,{localUserId:target.localUserId,appId:c.appId,identityPreserved:true,membershipPreserved:true});
    return {revoked:true,subject,localUserId:target.localUserId,identityPreserved:true,membershipPreserved:true,otherApplicationsPreserved:true};
   });

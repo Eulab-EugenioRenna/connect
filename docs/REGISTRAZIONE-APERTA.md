@@ -24,6 +24,8 @@ Provato su Keycloak **26.3.3** pulito (esito in «Collaudo su Keycloak» più so
 3. **Prova**: `node scripts/setup-open-registration-sso.mjs --verify` crea un utente senza email, scambia il token, lo fa riconoscere come fa l'API (introspezione) e cancella l'utente. Variabili: `KEYCLOAK_INTERNAL_URL` (in produzione con `/sso`), `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD`, `OIDC_IDENTITY_ADMIN_SECRET` e, per la prova completa, `OIDC_CLIENT_SECRET`. Le password non si scrivono sulla riga di comando.
 4. Nessun utente di produzione viene toccato; non serve la email né una password per le identità aperte.
 
+Per chi preferisce far scrivere la persona invece di mandarle il codice: [verifica in entrata da WhatsApp](VERIFICA-IN-ENTRATA.md).
+
 ## Usarlo nella pagina
 
 ```ts
@@ -127,7 +129,7 @@ Il backend della prenotazione riceve dal browser la sessione di Connect (`Author
 - chiamare `/v1/access` con lo stesso token (o `ConnectServer`), che risponde con `localUserId`, `canLogin` e `functions`: **l'app controlla la funzione richiesta** (`book.create`, `book.cancel`, `book.mine`) prima di ogni operazione;
 - oppure verificare il JWT come fa Connect (firma RS256, issuer, audience `connect-api`). I token durano 5 minuti.
 
-Le funzioni vanno dichiarate nel catalogo dell'app (`defineFunctions`) e scelte come «apribili» dall'admin: l'Ospite ha solo quelle, anche se qualcuno gli assegnasse altro.
+Le funzioni vanno dichiarate nel catalogo dell'app (`defineFunctions`) e scelte come «apribili» dall'admin: chi si registra ha solo quelle, anche se qualcuno gli assegnasse un ruolo con altro. L'unica eccezione sono le [funzioni date a una sola persona](#funzioni-a-una-sola-persona-lo-staff-eul-2478).
 
 ### Migrazione dalla riserva senza duplicati
 Obiettivo: ogni persona della riserva si ricollega alla prima verifica dello stesso numero. Il telefono non esce da Connect, quindi il ricollegamento passa dal backend dell'app, con le credenziali dell'installazione (mai dal browser):
@@ -168,6 +170,26 @@ Da inserire, adattato, nell'informativa privacy dell'app (titolare: il cliente, 
 ## Isolamento dell'Ospite (EUL-2249)
 Un'identità con riga in `open_identities` raggiunge **solo** gli endpoint marcati `@OpenAllowed()`; tutti gli altri rispondono 403 (a prova di endpoint nuovi: se non è marcato, l'Ospite non c'è). Oggi sono tre più uno: `GET /v1/access`, `GET /v1/context`, `POST /v1/authorize` e `GET /v1/me` (solo la sua app, nessuna email). Squadra (`/v1/team/*`), WhatsApp personale (`/v1/me/whatsapp*`), sicurezza account (`/v1/security/me/*`, `/v1/security/devices/*`), sessioni, notifiche, WhatsApp dell'installazione, `users.read` e le automazioni restano chiusi. Le funzioni di amministrazione (`team.*`, `admin.*`, `users.*`, `whatsapp.*`, `billing.*`, `automation.*`, `security.*`, `eulab-*`, `*.manage`, `*.admin`) non si possono scegliere tra le apribili (`PUT /v1/applications/:id/open-registration` risponde 400) e a runtime non valgono comunque. Prova: `tests/open-registration-isolation.test.ts`.
 
+
+## Funzioni a una sola persona: lo staff (EUL-2478)
+Per accoglienza, sala e amministrazione l'admin dà a **una** identità registrata funzioni che non sono apribili (`book.reception`, `book.hall`, `book.admin`). **Non vanno messe tra le apribili**: le riceverebbe chiunque si registri. Migrazione **030**.
+
+Solo EULAB Admin; per ora via API (nel pannello non c'è la schermata). La persona deve essersi già registrata. Il `subject` si trova in `GET /v1/applications/{app}/open-registration/people?search=…`.
+
+```
+GET /v1/applications/{app}/open-registration/people/{subject}/functions
+PUT /v1/applications/{app}/open-registration/people/{subject}/functions
+    {"customerId": "<cliente>", "functions": ["book.reception"]}
+```
+
+- `functions` è l'elenco **completo** per quel cliente: ciò che manca viene tolto, `[]` toglie tutto. L'effetto è immediato (`/v1/access` e `/v1/authorize`; l'app può tenere una sua cache).
+- Se la persona viene rimossa dal cliente o revocata dalla squadra, le funzioni date a lei si tolgono (nel registro, `reason: access_revoked`): rientrando vanno ridate.
+- Vale solo per quella persona e quel cliente. Restano le regole di sempre: registrazione accesa, persona non bloccata, licenza e funzione comprata e abilitata.
+- Si possono dare anche funzioni dell'app che finiscono in `.admin` o `.manage` (`book.admin`). Mai quelle interne di Connect (`team.*`, `admin.*`, `users.*`, `whatsapp.*`, `billing.*`, `automation.*`, `security.*`, `eulab*`). Un ruolo assegnato in altro modo a un'identità aperta continua a non contare.
+- Registro: `GET` dice chi ha dato ogni funzione e quando; l'`audit` (`open_registration.functions`) tiene ogni aggiunta e rimozione con l'autore. Se la persona viene cancellata (da sé, dall'admin o per inattività) spariscono anche concessioni e righe.
+- Lo staff entra col solo telefono (codice e dispositivo ricordato 180 giorni): chi ha in mano quel telefono ha quelle funzioni. Telefono perso o persona uscita: togliere le funzioni o bloccarla.
+
+Prova: `tests/open-registration-functions.test.ts`.
 
 ## Conservazione e cancellazione automatica (EUL-2353)
 
