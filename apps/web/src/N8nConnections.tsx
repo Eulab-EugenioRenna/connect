@@ -1,6 +1,7 @@
 import React,{useEffect,useMemo,useState} from 'react';
 import type {ConnectBrowser,WhatsAppArchive} from '../../../packages/sdk/src/browser';
 import {authorName,createConnectionBody,phone,type Connection} from './n8n-connection-data';
+import {N8nNumber} from './N8nNumber';
 
 /**
  * Integrazioni → n8n (EUL-2362, specifica EUL-2358 §6–§7).
@@ -49,6 +50,7 @@ const deliveryState=(v:string):[string,string]=>({delivered:['Consegnata','green
 export function N8nConnections({sdk,installations,customers,identities}:{sdk:ConnectBrowser;installations:Row[];customers:Row[];identities:Row[]}){
  const [connections,setConnections]=useState<Connection[]|null>(null),[simulated,setSimulated]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const [installationId,setInstallationId]=useState(''),[archives,setArchives]=useState<WhatsAppArchive[]>([]),[archiveId,setArchiveId]=useState(''),[days,setDays]=useState('90'),[consent,setConsent]=useState(false);
+ const [manual,setManual]=useState(false),[chosen,setChosen]=useState<WhatsAppArchive|null>(null);
  const [issued,setIssued]=useState<Issued|null>(null),[copied,setCopied]=useState(false),[saved,setSaved]=useState(false),[confirm,setConfirm]=useState<{id:string;kind:'rotate'|'revoke'}|null>(null);
  const [subs,setSubs]=useState<Subscription[]>([]),[deliveries,setDeliveries]=useState<Delivery[]>([]),[watchError,setWatchError]=useState('');
  const installationLabel=(id:string)=>{const i=installations.find(x=>x.id===id);if(!i)return id;const owner=customers.find(c=>c.id===i.customer_id)?.name;return `${i.domain}${i.base_path||''}${owner?' · '+owner:''}`;};
@@ -65,10 +67,10 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
 
  // Numeri collegati dell'installazione scelta.
  useEffect(()=>{
-  setArchives([]);setArchiveId('');if(!installationId)return;let alive=true;
+  if(!simulated&&!manual)return;setArchives([]);setArchiveId('');if(!installationId)return;let alive=true;
   void sdk.whatsapp(installationId).archives().then(list=>{if(!alive)return;const items=list.length||!simulated?list:[{id:'a-sim-new',number:'393339998877',installation_id:installationId}];setArchives(items);if(items.length===1)setArchiveId(items[0].id);}).catch(e=>{if(!alive)return;if(simulated){setArchives([{id:'a-sim-new',number:'393339998877',installation_id:installationId}]);return;}setError((e as Error).message);});
   return()=>{alive=false;};
- },[installationId,simulated]);
+ },[installationId,simulated,manual]);
 
  // Sottoscrizioni webhook attive e ultime consegne: endpoint esistenti delle installazioni con una connessione attiva.
  const watched=useMemo(()=>[...new Set((connections||[]).filter(isLive).map(c=>c.installationId))],[connections]);
@@ -95,7 +97,7 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
  }
  async function create(){
   if(!installationId||!archiveId||!consent)return;setBusy(true);setError('');
-  const archive=archives.find(a=>a.id===archiveId);
+  const archive=manual||simulated?archives.find(a=>a.id===archiveId):chosen;
   try{
    if(simulated){
     const now=Date.now(),id='c-sim-'+(Math.random().toString(36).slice(2,8)),c:Connection={id,installationId,archiveId,number:phone(archive?.number),createdAt:new Date(now).toISOString(),expiresAt:new Date(now+Number(days)*DAY).toISOString(),lastUsedAt:null,revokedAt:null,actor:'Amministrazione EULAB'};
@@ -104,7 +106,7 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
     const result=await sdk.request<Row>('/v1/admin/n8n-connections','POST',createConnectionBody(installationId,archiveId,days,consent));
     present(null,result,false,{archiveNumber:phone(archive?.number)});await load();
    }
-   setConsent(false);setArchiveId(archives.length===1?archiveId:'');
+   setConsent(false);if(manual||simulated)setArchiveId(archives.length===1?archiveId:'');
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
  async function rotate(c:Connection){
@@ -147,11 +149,14 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
 
   <section className="card mt" aria-labelledby="n8n-new">
    <h2 id="n8n-new">Nuova connessione</h2>
-   <p className="muted mt-title">Collega un numero WhatsApp a un workflow n8n. n8n riceve gli eventi del numero e può inviare messaggi da quel numero, con gli stessi limiti di licenza e ruolo di una persona.</p>
+   <p className="muted mt-title">Scegli un WhatsApp già collegato o collegane uno nuovo, poi incolla la stringa in n8n. n8n riceve gli eventi del numero e può inviare messaggi da quel numero, con gli stessi limiti di licenza e ruolo di una persona.</p>
    <form className="mt" onSubmit={e=>{e.preventDefault();void create();}}>
-    <div className="field-grid">
+    {simulated||manual?<div className="field-grid">
      <div className="field"><label htmlFor="n8n-installation">Installazione</label><select id="n8n-installation" value={installationId} onChange={e=>setInstallationId(e.target.value)}><option value="">Seleziona un’installazione</option>{installations.map(i=><option key={i.id} value={i.id}>{installationLabel(i.id)}</option>)}</select></div>
      <div className="field"><label htmlFor="n8n-archive">Numero WhatsApp</label><select id="n8n-archive" value={archiveId} disabled={!installationId||!archives.length} onChange={e=>setArchiveId(e.target.value)}><option value="">{!installationId?'Prima scegli l’installazione':archives.length?'Seleziona un numero':'Nessun numero collegato'}</option>{archives.map(a=><option key={a.id} value={a.id}>{phone(a.number)}</option>)}</select></div>
+    </div>:<N8nNumber sdk={sdk} onChoose={(installation,archive)=>{setInstallationId(installation);setArchiveId(archive?.id||'');setChosen(archive);}}/>}
+    {!simulated&&<p className="mt"><button type="button" className="btn ghost" onClick={()=>{setManual(!manual);setInstallationId('');setArchiveId('');setChosen(null);}}>{manual?'Torna ai tuoi WhatsApp':'Il numero è di un’attività, non tuo?'}</button></p>}
+    <div className="field-grid">
      <div className="field"><label htmlFor="n8n-days">Scadenza</label><select id="n8n-days" value={days} onChange={e=>setDays(e.target.value)}>{expiryDays.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></div>
     </div>
     <fieldset className="wa-choose mt"><legend>Consenso al trattamento dei dati</legend>
