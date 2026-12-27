@@ -64,8 +64,8 @@ test('n8n: uso, credenziale errata, solo da server e ambiti; il segreto d\'insta
  assert(!me.text.includes(c.secret)&&!me.text.includes('secret_hash'));
  const used=(await h.q('SELECT last_used_at FROM n8n_connections WHERE id=$1',[c.id]))[0];assert(used.last_used_at);
  assert.equal((await h.q("SELECT count(*)::int AS n FROM audit WHERE action='n8n.connection.use' AND target=$1",[c.id]))[0].n,1);
- // I gusci rispondono 501 solo dopo la guardia.
- for(const [path,method] of [['/v1/n8n/messages','POST'],['/v1/n8n/verify','POST'],['/v1/n8n/events','GET'],['/v1/n8n/subscriptions','POST'],['/v1/n8n/sessions','GET']])assert.equal((await h.call(c,path,method)).status,501,path);
+ // Le azioni passano la guardia prima di convalidare l'input.
+ for(const [path,method,status] of [['/v1/n8n/messages','POST',400],['/v1/n8n/verify','POST',400],['/v1/n8n/events','GET',501],['/v1/n8n/subscriptions','POST',501],['/v1/n8n/sessions','GET',200]] as const)assert.equal((await h.call(c,path,method)).status,status,path);
  // Credenziale errata, mancante, di un'altra connessione, o di tipo diverso: sempre 401 uniforme.
  const other=await h.connect();
  const bad=[
@@ -98,7 +98,7 @@ test('n8n: uso, credenziale errata, solo da server e ambiti; il segreto d\'insta
 test('n8n: scaduta, revocata, ruotata',async()=>{
  const h=await n8nFixture();try{
  const c=await h.connect();
- assert.equal((await h.call(c,'/v1/n8n/messages','POST')).status,501);
+ assert.equal((await h.call(c,'/v1/n8n/messages','POST')).status,400);
  // Scaduta: il segreto è giusto, ma non vale più.
  await h.q("UPDATE n8n_connections SET expires_at=now()-interval '1 second' WHERE id=$1",[c.id]);
  for(const path of ['/v1/n8n/me','/v1/n8n/messages']){const r=await h.call(c,path,path.endsWith('me')?'GET':'POST');assert.equal(r.status,403);assert.match(r.text,/connection_expired/);}
@@ -136,41 +136,41 @@ test('n8n: a ogni uso si ricontrollano licenza, ruolo, membership, identità e i
  const c=await h.connect();
  const send=()=>h.call(c,'/v1/n8n/messages','POST');
  const expect=async(status:number,reason?:string)=>{const r=await send();assert.equal(r.status,status,r.text);if(reason)assert.match(r.text,new RegExp(reason));};
- await expect(501);
+ await expect(400);
  // Licenza scaduta e poi ripristinata.
  await h.q("UPDATE licenses SET expires_at=now()-interval '1 day' WHERE customer_id=$1",[h.customer]);
  await expect(403,'license_expired');
  assert.equal((await h.call(c)).status,200);assert.equal((await h.call(c)).body.current.reason,'license_expired');
- await h.q('UPDATE licenses SET expires_at=NULL WHERE customer_id=$1',[h.customer]);await expect(501);
+ await h.q('UPDATE licenses SET expires_at=NULL WHERE customer_id=$1',[h.customer]);await expect(400);
  await h.q("UPDATE licenses SET state='suspended' WHERE customer_id=$1",[h.customer]);await expect(403,'license_inactive');
- await h.q("UPDATE licenses SET state='active' WHERE customer_id=$1",[h.customer]);await expect(501);
+ await h.q("UPDATE licenses SET state='active' WHERE customer_id=$1",[h.customer]);await expect(400);
  // Funzione non più acquistata.
  await h.q("UPDATE entitlements SET purchased=false WHERE customer_id=$1 AND feature_key='whatsapp'",[h.customer]);await expect(403,'feature_not_purchased');
- await h.q("UPDATE entitlements SET purchased=true WHERE customer_id=$1 AND feature_key='whatsapp'",[h.customer]);await expect(501);
+ await h.q("UPDATE entitlements SET purchased=true WHERE customer_id=$1 AND feature_key='whatsapp'",[h.customer]);await expect(400);
  // Ruolo tolto: l'autore resta admin tecnico (può gestire), ma la connessione non lo eredita.
  const assignment=(await h.q('SELECT * FROM assignments WHERE subject=$1',[h.actor]))[0];
  await h.q('DELETE FROM assignments WHERE subject=$1',[h.actor]);
  await expect(403,'permission_denied');
  assert.equal((await h.request('/v1/admin/n8n-connections','GET',undefined,await h.adminHeaders())).status,200);
  assert.equal((await h.create({},await h.adminHeaders())).status,403);
- await h.q('INSERT INTO assignments(subject,customer_id,app_id,role_id) VALUES($1,$2,$3,$4)',[assignment.subject,assignment.customer_id,assignment.app_id,assignment.role_id]);await expect(501);
+ await h.q('INSERT INTO assignments(subject,customer_id,app_id,role_id) VALUES($1,$2,$3,$4)',[assignment.subject,assignment.customer_id,assignment.app_id,assignment.role_id]);await expect(400);
  // Una sola funzione tolta dal ruolo: l'ambito che la richiede si ferma, quelli che non la richiedono no.
  await h.q("DELETE FROM role_permissions WHERE role_id=$1 AND permission_key='whatsapp.send'",[h.role]);
- await expect(403,'permission_denied');assert.equal((await h.call(c,'/v1/n8n/verify','POST')).status,501);
- await h.q("INSERT INTO role_permissions VALUES($1,'synthetic-automation','whatsapp.send')",[h.role]);await expect(501);
+ await expect(403,'permission_denied');assert.equal((await h.call(c,'/v1/n8n/verify','POST')).status,400);
+ await h.q("INSERT INTO role_permissions VALUES($1,'synthetic-automation','whatsapp.send')",[h.role]);await expect(400);
  // Membership, identità, installazione, collegamento locale, revoca dell'accesso.
  await h.q('UPDATE memberships SET enabled=false WHERE subject=$1',[h.actor]);await expect(403,'membership_disabled');
- await h.q('UPDATE memberships SET enabled=true WHERE subject=$1',[h.actor]);await expect(501);
+ await h.q('UPDATE memberships SET enabled=true WHERE subject=$1',[h.actor]);await expect(400);
  h.providerUsers.get(h.actor).enabled=false;await expect(403,'identity_provider_disabled');
- h.providerUsers.get(h.actor).enabled=true;await expect(501);
+ h.providerUsers.get(h.actor).enabled=true;await expect(400);
  await h.q('UPDATE installations SET enabled=false WHERE id=$1',[h.installation]);
  await expect(403,'installation_disabled');
  await h.q('UPDATE installations SET enabled=true WHERE id=$1',[h.installation]);
  await h.q('DELETE FROM local_links WHERE installation_id=$1 AND subject=$2',[h.installation,h.actor]);await expect(403,'identity_not_linked');
- await h.q("INSERT INTO local_links(installation_id,local_user_id,subject) VALUES($1,'synthetic-user',$2)",[h.installation,h.actor]);await expect(501);
+ await h.q("INSERT INTO local_links(installation_id,local_user_id,subject) VALUES($1,'synthetic-user',$2)",[h.installation,h.actor]);await expect(400);
  // Il numero non è più al servizio di questa installazione.
  await h.q('UPDATE wa_archives SET installation_id=$2 WHERE id=$1',[h.archive,h.otherInstallation]);await expect(403,'archive_scope_mismatch');
- await h.q('UPDATE wa_archives SET installation_id=$2 WHERE id=$1',[h.archive,h.installation]);await expect(501);
+ await h.q('UPDATE wa_archives SET installation_id=$2 WHERE id=$1',[h.archive,h.installation]);await expect(400);
  }finally{await h.close();}
 });
 
