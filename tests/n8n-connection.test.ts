@@ -6,11 +6,12 @@ import {automationFixture} from './automation-fixture.mjs';
 import {hash} from '../apps/api/src/security.js';
 import {N8nConnectionGuard} from '../apps/api/src/n8n/connection.guard.js';
 
-/** Il harness condiviso applica 001–026: la 027 la applica questo test (due volte, per provare che si può rieseguire). */
+/** Il fixture carica lo schema n8n; applica la 027 due volte per verificarne la rieseguibilità. */
 async function n8nFixture(){
  const h=await automationFixture();
  const sql=await readFile('infra/postgres/027-n8n-connections.sql','utf8');
  await h.pg.exec(sql);await h.pg.exec(sql);
+ await h.pg.exec(await readFile('infra/postgres/028-n8n-subscriptions.sql','utf8'));
  const adminHeaders=async(subject=h.actor,roles=['eulab-admin'])=>({Authorization:'Bearer '+await h.token(subject,roles)});
  const create=async(body:any={},headers?:any)=>h.request('/v1/admin/n8n-connections','POST',{installationId:h.installation,archiveId:h.archive,consent:true,...body},headers||await adminHeaders());
  const bearer=(c:{id:string;secret:string})=>({Authorization:'Bearer '+c.secret,'x-n8n-connection':c.id});
@@ -65,7 +66,7 @@ test('n8n: uso, credenziale errata, solo da server e ambiti; il segreto d\'insta
  const used=(await h.q('SELECT last_used_at FROM n8n_connections WHERE id=$1',[c.id]))[0];assert(used.last_used_at);
  assert.equal((await h.q("SELECT count(*)::int AS n FROM audit WHERE action='n8n.connection.use' AND target=$1",[c.id]))[0].n,1);
  // Le azioni passano la guardia prima di convalidare l'input.
- for(const [path,method,status] of [['/v1/n8n/messages','POST',400],['/v1/n8n/verify','POST',400],['/v1/n8n/events','GET',501],['/v1/n8n/subscriptions','POST',501],['/v1/n8n/sessions','GET',200]] as const)assert.equal((await h.call(c,path,method)).status,status,path);
+ for(const [path,method,status] of [['/v1/n8n/messages','POST',400],['/v1/n8n/verify','POST',400],['/v1/n8n/events','GET',200],['/v1/n8n/subscriptions','POST',400],['/v1/n8n/sessions','GET',200]] as const)assert.equal((await h.call(c,path,method)).status,status,path);
  // Credenziale errata, mancante, di un'altra connessione, o di tipo diverso: sempre 401 uniforme.
  const other=await h.connect();
  const bad=[
@@ -87,7 +88,10 @@ test('n8n: uso, credenziale errata, solo da server e ambiti; il segreto d\'insta
  assert.equal((await h.call(c,'/v1/n8n/me','GET',{'Sec-Fetch-Site':'same-origin'})).status,403);
  // Ambito: una connessione con solo gli eventi non invia.
  const eventsOnly=await h.connect({scopes:['n8n.events']});
- assert.equal((await h.call(eventsOnly,'/v1/n8n/events')).status,501);
+ const events=await h.call(eventsOnly,'/v1/n8n/events');assert.equal(events.status,200,events.text);assert.deepEqual(events.body,{events:[],cursor:null});
+ const sendOnly=await h.connect({scopes:['n8n.send']});
+ assert.equal((await h.call(sendOnly,'/v1/n8n/events')).status,403);
+ assert.equal((await h.call(sendOnly,'/v1/n8n/subscriptions','POST')).status,403);
  const denied=await h.call(eventsOnly,'/v1/n8n/messages','POST');assert.equal(denied.status,403);assert.match(denied.text,/scope_not_granted/);
  assert.equal((await h.q("SELECT count(*)::int AS n FROM audit WHERE action='n8n.connection.denied' AND target=$1",[eventsOnly.id]))[0].n,1);
  // Le rotte admin non accettano la credenziale della connessione.

@@ -1,5 +1,6 @@
 import {AutomationService} from '../../api/src/automation.service.js';
 import {IdentitiesService} from '../../api/src/identities.service.js';
+import {n8nWebhookDenial} from '../../api/src/n8n/events.service.js';
 import {recordMessage} from './message-record.js';
 import {runOutbox,recoverInterruptedOutbox,reconcileOutbox} from './outbox.js';
 import {syncHistory} from './history-sync.js';
@@ -120,11 +121,26 @@ const worker=new Worker(`wa-${runner}`,async job=>{
  }
 },{connection:redisOptions(),concurrency:capacity+2});
 const hookWorker=new Worker('webhooks',async job=>{
- const [d]=await db.query('SELECT d.*,e.kind,e.payload,e.created_at,e.session_id,w.installation_id,w.url,w.secret_cipher,w.enabled FROM deliveries d JOIN events e ON e.id=d.event_id JOIN webhook_endpoints w ON w.id=d.endpoint_id WHERE d.id=$1',[job.data.id]);
- if(!d||['delivered','cancelled'].includes(d.state)||d.attempts>=8||!d.enabled)return;
- let status=0,error:string|null=null;try{status=await deliver(d.url,d.secret_cipher,webhookEnvelope({...d,id:d.event_id}),d.event_id);if(status<200||status>=300)error=`HTTP_${status}`;}catch(e:any){error=e.message;}
- await db.query("UPDATE deliveries SET attempts=attempts+1,last_status=$2,last_error=$3,state=$4,next_attempt_at=now()+interval '30 seconds' WHERE id=$1",[d.id,status,error,error?(d.attempts+1>=8?'failed':'retrying'):'delivered']);
- if(error)throw new Error(error);
+ const [d]=await db.query(`SELECT d.*,e.kind,e.payload,e.created_at,e.session_id,w.installation_id,w.url,w.secret_cipher,w.enabled,
+  EXISTS(SELECT 1 FROM n8n_subscriptions s WHERE s.endpoint_id=d.endpoint_id) AS n8n
+  FROM deliveries d JOIN events e ON e.id=d.event_id JOIN webhook_endpoints w ON w.id=d.endpoint_id WHERE d.id=$1`,[job.data.id]);
+ if(!d||!['queued','retrying'].includes(d.state)||d.attempts>=8||!d.enabled)return;
+ let status=0,error:string|null=null;
+ if(d.n8n){
+  let denial:string|null=null;
+  try{denial=await n8nWebhookDenial(db,automations,d.endpoint_id,d.event_id);}
+  catch{error='N8N_WEBHOOK_AUTHORIZATION_UNAVAILABLE';}
+  if(denial){
+   await db.query("UPDATE deliveries SET state='cancelled',last_error=$2 WHERE id=$1 AND state IN ('queued','retrying')",[d.id,denial]);
+   return;
+  }
+ }
+ if(!error){
+  try{status=await deliver(d.url,d.secret_cipher,webhookEnvelope({...d,id:d.event_id}),d.event_id);if(status<200||status>=300)error=`HTTP_${status}`;}catch(e:any){error=e.message;}
+ }
+ // A revocation while an attempt is in flight must not put a cancelled delivery back in the queue.
+ const updated=await db.query("UPDATE deliveries SET attempts=attempts+1,last_status=$2,last_error=$3,state=$4,next_attempt_at=now()+interval '30 seconds' WHERE id=$1 AND state IN ('queued','retrying') RETURNING id",[d.id,status,error,error?(d.attempts+1>=8?'failed':'retrying'):'delivered']);
+ if(error&&updated.length)throw new Error(error);
 },{connection:redisOptions(),concurrency:4});
 let reconcileTicks=0;
 async function tick(){if(ticking||stopping)return;ticking=true;try{

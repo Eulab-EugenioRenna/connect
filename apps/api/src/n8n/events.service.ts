@@ -6,9 +6,22 @@ import {z} from 'zod';
 import {publicAddress,webhookEnvelope} from '../../../runner/src/webhooks.js';
 import {SESSION_EVENT} from '../../../runner/src/session-events.js';
 import {audit,type Database} from '../database.js';
+import type {AutomationService} from '../automation.service.js';
+import {N8N_SCOPE_FUNCTIONS,type N8nContext} from './connection.service.js';
 import {seal,secret} from '../security.js';
 import {parse,uuid} from '../validation.js';
-import type {N8nContext} from './connection.service.js';
+
+/** Authorize the stored author before every attempt; return only a non-sensitive denial reason. */
+export async function n8nWebhookDenial(db:Database,automations:Pick<AutomationService,'current'>,endpointId:string,eventId:string):Promise<string|null>{
+ const args=[endpointId,eventId];
+ const [connection]=await db.query('SELECT id,app_id,installation_id,actor,expires_at FROM n8n_webhook_connection($1,$2)',args);
+ if(!connection)return 'n8n_subscription_inactive';
+ const rights=await automations.current({...connection,functions:N8N_SCOPE_FUNCTIONS['n8n.events']});
+ if(!rights.allowed)return rights.reason;
+ // The identity check may involve network I/O. Re-read lifecycle and archive after it completes.
+ const active=await db.query('SELECT 1 FROM n8n_webhook_connection($1,$2)',args);
+ return active.length?null:'n8n_subscription_inactive';
+}
 
 const kinds=['message.received','message.interactive_response','message.sent','message.ack','bot.step','bot.completed',SESSION_EVENT] as const;
 const subscriptionInput=z.object({

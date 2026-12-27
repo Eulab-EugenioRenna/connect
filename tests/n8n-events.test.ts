@@ -8,6 +8,9 @@ import dns from 'node:dns/promises';
 // @ts-ignore JavaScript harness
 import {automationFixture} from './automation-fixture.mjs';
 import {seal} from '../apps/api/src/security.js';
+import {AutomationService} from '../apps/api/src/automation.service.js';
+import type {IdentitiesService} from '../apps/api/src/identities.service.js';
+import {n8nWebhookDenial} from '../apps/api/src/n8n/events.service.js';
 import {deliver,webhookEnvelope} from '../apps/runner/src/webhooks.js';
 import {recordMessage} from '../apps/runner/src/message-record.js';
 import {CODE_TEXT} from '../apps/api/src/open-registration/providers.js';
@@ -145,6 +148,42 @@ test('n8n webhook: filters, deduplication, legacy fanout, signing and revocation
   assert((await h.queued(primaryId)).every((r:any)=>r.state==='cancelled'&&r.event_id!==after));
   assert((await h.queued(legacy)).some((r:any)=>r.event_id===after));
   assert.equal((await c.call(root+'/events')).status,403);
+ }finally{await h.close();}
+});
+
+test('n8n webhook rechecks expiry, scope, archive, identity and rights before a retry',async()=>{
+ const h=await fixture();try{
+  const posted=await h.connection.subscribe();assert.equal(posted.status,201,posted.text);
+  const id=posted.body.id,connection=h.connection.id;
+  const event=await h.emit('message.received',incoming);
+  await h.q("UPDATE deliveries SET state='retrying',attempts=1 WHERE endpoint_id=$1",[id]);
+  const identities={user:async(actor:string)=>h.providerUsers.get(actor)} as IdentitiesService;
+  const automations=new AutomationService(h.store,identities);
+  const check=()=>n8nWebhookDenial(h.store,automations,id,event);
+  assert.equal(await check(),null);
+  await h.q("UPDATE n8n_connections SET expires_at=now()-interval '1 second' WHERE id=$1",[connection]);
+  assert.equal(await check(),'n8n_subscription_inactive');
+  await h.q("UPDATE n8n_connections SET expires_at=now()+interval '1 day',scopes='[\"n8n.send\"]' WHERE id=$1",[connection]);
+  assert.equal(await check(),'n8n_subscription_inactive');
+  await h.q("UPDATE n8n_connections SET scopes='[\"n8n.events\"]' WHERE id=$1",[connection]);
+  await h.q('UPDATE wa_archives SET installation_id=$2 WHERE id=$1',[h.archive,h.otherInstallation]);
+  assert.equal(await check(),'n8n_subscription_inactive');
+  await h.q('UPDATE wa_archives SET installation_id=$2 WHERE id=$1',[h.archive,h.installation]);
+  h.providerUsers.get(h.actor).enabled=false;
+  assert.equal(await check(),'identity_provider_disabled');
+  h.providerUsers.get(h.actor).enabled=true;
+  await h.q("UPDATE licenses SET expires_at=now()-interval '1 day' WHERE customer_id=$1",[h.customer]);
+  assert.equal(await check(),'license_expired');
+  await h.q('UPDATE licenses SET expires_at=NULL WHERE customer_id=$1',[h.customer]);
+  assert.equal(await check(),null);
+  // Revocation during the identity check cancels even a previously scheduled retry.
+  const revoked=await n8nWebhookDenial(h.store,{current:async()=>{
+   const response=await h.request('/v1/admin/n8n-connections/'+connection,'DELETE',undefined,h.admin);
+   assert.equal(response.status,200,response.text);
+   return {allowed:true,reason:'granted'};
+  }},id,event);
+  assert.equal(revoked,'n8n_subscription_inactive');
+  assert.deepEqual(await h.queued(id),[{event_id:event,state:'cancelled'}]);
  }finally{await h.close();}
 });
 
