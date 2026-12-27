@@ -1,14 +1,21 @@
 import React,{useEffect,useState} from 'react';
 import type {ConnectBrowser} from '../../../packages/sdk/src/browser';
 
-type WaApp={installationId:string;appName:string;customerName:string;icon:string|null;connectionId:string|null;using:boolean;otherConnection:boolean;otherInterrupted:boolean};
-type WaConn={id:string;number:string|null;state:'queued'|'pairing'|'connected'|'disconnecting'|'disconnected'|'failed';method:'qr'|'phone';qr:string|null;linkCode:string|null;apps:string[]};
-type WaState={connections:WaConn[];apps:WaApp[]};
+import type {WaApp,WaConn,WaState} from './n8n-number';
 
-const label:Record<string,[string,string]>={queued:['In preparazione','amber'],pairing:['Da collegare sul telefono','amber'],connected:['Collegato','green'],disconnecting:['Scollegamento in corso','amber'],failed:['Interrotto','red'],disconnected:['Scollegato','red']};
+export const label:Record<string,[string,string]>={queued:['In preparazione','amber'],pairing:['Da collegare sul telefono','amber'],connected:['Collegato','green'],disconnecting:['Scollegamento in corso','amber'],failed:['Interrotto','red'],disconnected:['Scollegato','red']};
 const initials=(name:string)=>name.split(/\s+/).filter(Boolean).slice(0,2).map(p=>p[0]!.toUpperCase()).join('')||'EU';
 const pretty=(n:string)=>n.startsWith('39')&&n.length>=11?`+39 ${n.slice(2,5)} ${n.slice(5)}`:'+'+n;
-const name=(c:WaConn,i:number)=>c.number?pretty(c.number):`Numero ${i+1} (da collegare)`;
+export const name=(c:WaConn,i:number)=>c.number?pretty(c.number):`Numero ${i+1} (da collegare)`;
+
+/** QR o codice da usare sul telefono, finché il numero non è collegato. */
+export function WaPairing({c}:{c:WaConn}){
+ if(c.state!=='pairing')return null;
+ return <div className="wa-pair mt">
+    {c.method==='phone'?<>{c.linkCode?<><p className="small muted">Sul telefono apri WhatsApp → Dispositivi collegati → Collega un dispositivo → «Collega con il numero di telefono», poi scrivi questo codice:</p><div className="wa-code" aria-label="Codice di collegamento">{c.linkCode.slice(0,4)}-{c.linkCode.slice(4)}</div></>:<p className="muted">Codice in preparazione…</p>}</>
+     :<>{c.qr?.startsWith('data:image/png;base64,')?<><p className="small muted">Sul telefono apri WhatsApp → Dispositivi collegati → Collega un dispositivo, e inquadra il QR.</p><img className="qr" src={c.qr} alt="QR per collegare WhatsApp"/></>:<p className="muted">QR in preparazione…</p>}</>}
+   </div>;
+}
 
 /**
  * I WhatsApp sono dell'account, non delle app: la persona può collegare più numeri (per esempio uno per attività)
@@ -47,10 +54,7 @@ export function MyWhatsApp({sdk}:{sdk:ConnectBrowser}){
   {conns.map((c,i)=><div className="wa-number-card mt" key={c.id}>
    <div className="row between"><div className="wa-number"><span className="kicker">Numero</span><strong>{name(c,i)}</strong></div>
     <span className={`badge ${label[c.state]?.[1]||'amber'}`}><span className="dot"/>{label[c.state]?.[0]||c.state}</span></div>
-   {c.state==='pairing'&&<div className="wa-pair mt">
-    {c.method==='phone'?<>{c.linkCode?<><p className="small muted">Sul telefono apri WhatsApp → Dispositivi collegati → Collega un dispositivo → «Collega con il numero di telefono», poi scrivi questo codice:</p><div className="wa-code" aria-label="Codice di collegamento">{c.linkCode.slice(0,4)}-{c.linkCode.slice(4)}</div></>:<p className="muted">Codice in preparazione…</p>}</>
-     :<>{c.qr?.startsWith('data:image/png;base64,')?<><p className="small muted">Sul telefono apri WhatsApp → Dispositivi collegati → Collega un dispositivo, e inquadra il QR.</p><img className="qr" src={c.qr} alt="QR per collegare WhatsApp"/></>:<p className="muted">QR in preparazione…</p>}</>}
-   </div>}
+   <WaPairing c={c}/>
    <p className="small muted mt">{c.apps.length?'Lo usano: '+apps.filter(a=>c.apps.includes(a.installationId)).map(a=>a.appName).join(', '):'Nessuna app lo usa per ora.'}</p>
    <div className="card-foot">
     {c.state==='failed'&&<button className="btn primary" disabled={busy} onClick={()=>void run(()=>sdk.request(`/v1/me/whatsapp/${c.id}/reconnect`,'POST'))}>Ricollega</button>}
