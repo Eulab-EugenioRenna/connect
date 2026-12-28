@@ -77,7 +77,7 @@ services:
     profiles: [tools]
     network_mode: bridge
     entrypoint: [sh, -c]
-    command: ['mkdir -p ~/.n8n/nodes && cd ~/.n8n/nodes && npm install /pkg/n8n-nodes-eulab-connect-0.1.0.tgz --omit=peer --no-audit --no-fund && ls node_modules']
+    command: ['mkdir -p ~/.n8n/nodes && cd ~/.n8n/nodes && npm install /pkg/n8n-nodes-eulab-connect-0.2.0.tgz --omit=peer --no-audit --no-fund && ls node_modules']
     volumes:
       - n8n-data:/home/node/.n8n
       - ./.tmp/pkg:/pkg:ro

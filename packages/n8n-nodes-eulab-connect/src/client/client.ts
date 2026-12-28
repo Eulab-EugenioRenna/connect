@@ -7,6 +7,7 @@ import type {
 	N8nMe,
 	N8nMessageStatus,
 	N8nMessageWithdrawal,
+	N8nRecipientList,
 	N8nSendMessageInput,
 	N8nSessionList,
 	N8nSubscription,
@@ -29,6 +30,8 @@ export interface EulabConnectClient {
 	me(): Promise<N8nMe>;
 	/** `GET /v1/n8n/sessions` */
 	listSessions(): Promise<N8nSessionList>;
+	/** `GET /v1/n8n/recipients?q=` */
+	listRecipients(search?: string): Promise<N8nRecipientList>;
 	/** `POST /v1/n8n/subscriptions` */
 	createSubscription(input: N8nSubscriptionInput): Promise<N8nSubscriptionCreated>;
 	/** `GET /v1/n8n/subscriptions/:id`; `null` se non esiste più (per `checkExists`). */
@@ -130,6 +133,8 @@ export function createClient(options: ClientOptions): EulabConnectClient {
 	return {
 		me: () => call<N8nMe>('GET', '/me'),
 		listSessions: () => call<N8nSessionList>('GET', '/sessions'),
+		listRecipients: (search) =>
+			call<N8nRecipientList>('GET', '/recipients', { query: { q: search?.trim() || undefined } }),
 		createSubscription: (input) =>
 			call<N8nSubscriptionCreated>('POST', '/subscriptions', { body: input }),
 		getSubscription: (id) =>

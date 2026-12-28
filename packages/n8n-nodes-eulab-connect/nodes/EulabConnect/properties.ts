@@ -105,11 +105,25 @@ export const properties: INodeProperties[] = [
 	{
 		displayName: 'To',
 		name: 'chatId',
-		type: 'string',
+		type: 'resourceLocator',
 		required: true,
-		default: '',
-		placeholder: '393331234567@c.us',
-		description: 'Chat ID or phone number of the recipient',
+		default: { mode: 'list', value: '' },
+		description: 'Group or contact that receives the message',
+		modes: [
+			{
+				displayName: 'From List',
+				name: 'list',
+				type: 'list',
+				placeholder: 'Select a group or contact...',
+				typeOptions: { searchListMethod: 'searchRecipients', searchable: true },
+			},
+			{
+				displayName: 'By Phone Number or Chat ID',
+				name: 'id',
+				type: 'string',
+				placeholder: 'e.g. +39 333 1234567',
+			},
+		],
 		displayOptions: { show: { ...sendOnly, replyOnly: [false] } },
 	},
 	{

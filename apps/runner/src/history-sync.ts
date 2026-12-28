@@ -7,11 +7,20 @@ import type {Database} from '../../api/src/database.js';
  * only adds what is newer than the archive already holds (update).
  */
 export interface HistoryClient {
- getAllChats():Promise<Array<{id:string;t?:number|null}>>;
+ getAllChats():Promise<Array<{id:string;t?:number|null;name?:string}>>;
  getAllMessagesInChat(id:string,includeMe:boolean,notifications:boolean):Promise<any[]>;
 }
 /** Overlap kept when updating, so messages arriving around the last sync are not missed. */
 export const UPDATE_OVERLAP_SECONDS=3600;
+
+/** Names of groups and contacts, so people can pick a recipient by name. An existing profile keeps everything but the name. */
+export async function saveChatNames(db:Database,archiveId:string,chats:Array<{id:string;name?:string}>){
+ const named=chats.filter(chat=>chat.name).map(({id,name})=>({id,name}));if(!named.length)return;
+ await db.query(`INSERT INTO wa_contacts(archive_id,chat_id,profile)
+  SELECT $1,x.id,jsonb_build_object('name',x.name,'pushName',NULL,'description',NULL,'avatar',NULL,'isBusiness',false,'isGroup',x.id LIKE '%@g.us','updatedAt',now())
+  FROM jsonb_to_recordset($2::jsonb) AS x(id text,name text)
+  ON CONFLICT(archive_id,chat_id) DO UPDATE SET profile=wa_contacts.profile||jsonb_build_object('name',EXCLUDED.profile->'name'),updated_at=now()`,[archiveId,JSON.stringify(named)]);
+}
 
 export async function syncHistory(db:Database,session:{id:string;archive_id:string},client:HistoryClient,
  record:(m:any)=>Promise<void>,running:()=>boolean):Promise<{mode:'full'|'update';count:number;complete:boolean}>{
@@ -22,7 +31,9 @@ export async function syncHistory(db:Database,session:{id:string;archive_id:stri
  await db.query("UPDATE wa_sessions SET sync_mode=$2,sync_status='running',sync_count=0 WHERE id=$1",[session.id,mode]);
  let count=0;
  try{
-  for(const chat of await client.getAllChats()){
+  const chats=await client.getAllChats();
+  await saveChatNames(db,session.archive_id,chats).catch(()=>console.error('Nomi delle chat non salvati',session.id));
+  for(const chat of chats){
    if(!running())return {mode,count,complete:false};
    // Update: a chat with nothing newer than the archive is skipped without reading it.
    if(update&&typeof chat.t==='number'&&chat.t>0&&chat.t<cutoff)continue;

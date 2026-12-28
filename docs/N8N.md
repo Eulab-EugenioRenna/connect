@@ -2,7 +2,7 @@
 
 **EULAB Connect** decide chi può usare le funzioni di un'applicazione, compresi i numeri WhatsApp collegati. **n8n** è un programma per automatizzare passaggi (workflow). L'integrazione collega un numero WhatsApp di Connect a un workflow: arriva un messaggio e parte il workflow; il workflow può rispondere da quel numero.
 
-Due nodi, nel pacchetto `n8n-nodes-eulab-connect` (versione 0.1.0):
+Due nodi, nel pacchetto `n8n-nodes-eulab-connect` (versione 0.2.0):
 
 - **EULAB Connect Trigger**: avvia il workflow a un evento.
 - **EULAB Connect**: invia testo, legge lo stato, ritira, verifica un permesso, elenca le sessioni.
@@ -62,9 +62,9 @@ Il pacchetto non è su npm: si costruisce dal repository.
 
 ```sh
 cd packages/n8n-nodes-eulab-connect
-npm ci && npm run build && npm pack      # crea n8n-nodes-eulab-connect-0.1.0.tgz
+npm ci && npm run build && npm pack      # crea n8n-nodes-eulab-connect-0.2.0.tgz
 mkdir -p ~/.n8n/nodes && cd ~/.n8n/nodes
-npm install /percorso/n8n-nodes-eulab-connect-0.1.0.tgz --omit=peer
+npm install /percorso/n8n-nodes-eulab-connect-0.2.0.tgz --omit=peer
 # riavvia n8n
 ```
 

@@ -2,13 +2,14 @@ import type {
 	IExecuteFunctions,
 	ILoadOptionsFunctions,
 	INodeExecutionData,
+	INodeListSearchResult,
 	INodePropertyOptions,
 	INodeType,
 	INodeTypeDescription,
 } from 'n8n-workflow';
 import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
-import { connectClient, describeFailure, prepareOperation, sessionList } from './actions';
+import { connectClient, describeFailure, prepareOperation, recipientList, sessionList } from './actions';
 import type { Operation } from './actions';
 import { properties } from './properties';
 
@@ -30,6 +31,24 @@ export class EulabConnect implements INodeType {
 	};
 
 	methods = {
+		listSearch: {
+			async searchRecipients(
+				this: ILoadOptionsFunctions,
+				filter?: string,
+			): Promise<INodeListSearchResult> {
+				try {
+					const recipients = await recipientList(await connectClient(this), filter);
+					return {
+						results: recipients.map(({ id, name, kind }) => ({
+							name: `${name || id.split('@')[0]} (${kind === 'group' ? 'Group' : 'Contact'})`,
+							value: id,
+						})),
+					};
+				} catch (error) {
+					throw new NodeOperationError(this.getNode(), describeFailure(error).message);
+				}
+			},
+		},
 		loadOptions: {
 			async getSessions(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
 				try {

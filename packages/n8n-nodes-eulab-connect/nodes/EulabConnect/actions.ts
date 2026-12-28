@@ -13,7 +13,7 @@ import {
 	deriveIdempotencyKey,
 	describeReason,
 } from '../../src/client';
-import type { EulabConnectClient, N8nSession } from '../../src/client';
+import type { EulabConnectClient, N8nRecipient, N8nSession } from '../../src/client';
 
 const CREDENTIAL = 'eulabConnectApi';
 
@@ -56,7 +56,8 @@ function invalid(message: string): EulabConnectError {
 }
 
 function text(context: IExecuteFunctions, name: string, itemIndex: number): string {
-	return String(context.getNodeParameter(name, itemIndex, '') ?? '').trim();
+	// `extractValue` legge anche il campo con elenco; un testo semplice (flussi della 0.1.0) passa com'è.
+	return String(context.getNodeParameter(name, itemIndex, '', { extractValue: true }) ?? '').trim();
 }
 
 function checkKey(key: string): string {
@@ -80,6 +81,14 @@ function answer<T>(body: T): T & IDataObject {
 export async function sessionList(client: EulabConnectClient): Promise<N8nSession[]> {
 	const { sessions } = answer(await client.listSessions());
 	return Array.isArray(sessions) ? sessions : [];
+}
+
+export async function recipientList(
+	client: EulabConnectClient,
+	search?: string,
+): Promise<N8nRecipient[]> {
+	const { recipients } = answer(await client.listRecipients(search));
+	return Array.isArray(recipients) ? recipients : [];
 }
 
 export interface Operation {

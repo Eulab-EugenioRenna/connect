@@ -242,6 +242,44 @@ test('dynamic options list the sessions of the connection', async () => {
 	}
 });
 
+test('recipient list: groups and contacts by name, with search', async () => {
+	const server = await startServer((_req, reply) =>
+		json(reply, 200, {
+			recipients: [
+				{ id: '1203630001@g.us', name: 'Regia', kind: 'group' },
+				{ id: '39333@c.us', name: null, kind: 'contact' },
+			],
+		}),
+	);
+	try {
+		const search = new EulabConnect().methods.listSearch.searchRecipients;
+		const { results } = await search.call(fakeLoadOptions({ url: server.url }), 'Regia & co');
+		assert.deepEqual(results, [
+			{ name: 'Regia (Group)', value: '1203630001@g.us' },
+			{ name: '39333 (Contact)', value: '39333@c.us' },
+		]);
+		await search.call(fakeLoadOptions({ url: server.url }));
+		assert.deepEqual(
+			server.seen.map((r) => r.path),
+			['/v1/n8n/recipients?q=Regia%20%26%20co', '/v1/n8n/recipients'],
+		);
+	} finally {
+		await server.close();
+	}
+});
+
+test('send: a recipient picked from the list or typed goes out as a plain chat ID', async () => {
+	for (const mode of ['list', 'id']) {
+		const chatId = { __rl: true, mode, value: '1203630001@g.us', cachedResultName: 'Regia' };
+		const { seen } = await run(ok(), { params: { ...send, chatId } });
+		assert.equal((seen[0].body as any).chatId, '1203630001@g.us');
+	}
+	const empty = { __rl: true, mode: 'list', value: '' };
+	const { error, seen } = await failure(ok(), { params: { ...send, chatId: empty } });
+	assert.match(error.message, /recipient .*empty/);
+	assert.equal(seen.length, 0);
+});
+
 test('dynamic options fail with a readable reason', async () => {
 	const server = await startServer((_req, reply) =>
 		json(reply, 403, { message: 'connection_revoked' }),

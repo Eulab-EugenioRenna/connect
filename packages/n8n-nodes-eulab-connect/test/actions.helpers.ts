@@ -64,10 +64,13 @@ export function fakeExecute(options: FakeOptions): IExecuteFunctions {
 		getExecutionId: () => options.executionId ?? '1042',
 		getWorkflowDataProxy: () => ({ $runIndex: options.runIndex ?? 0 }),
 		continueOnFail: () => options.continueOnFail ?? false,
-		getNodeParameter: (name: string, itemIndex: number, fallback?: unknown) => {
+		getNodeParameter: (name: string, itemIndex: number, fallback?: unknown, options_?: any) => {
 			const params =
 				typeof options.params === 'function' ? options.params(itemIndex) : options.params;
-			return name in params ? params[name] : fallback;
+			const value = name in params ? params[name] : fallback;
+			// Come n8n: con `extractValue` un campo con elenco dà il valore, un testo semplice resta com'è.
+			const locator = value as { __rl?: boolean; value?: unknown } | undefined;
+			return options_?.extractValue && locator?.__rl ? locator.value : value;
 		},
 	} as unknown as IExecuteFunctions;
 }

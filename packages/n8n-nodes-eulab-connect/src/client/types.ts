@@ -93,6 +93,16 @@ export interface N8nEventPage {
 	cursor: string | null;
 }
 
+/** `GET /v1/n8n/recipients`: gruppi e contatti già noti al numero. */
+export interface N8nRecipient {
+	id: string;
+	name: string | null;
+	kind: 'group' | 'contact';
+}
+export interface N8nRecipientList {
+	recipients: N8nRecipient[];
+}
+
 /** `POST /v1/n8n/messages` */
 export interface N8nSendMessageInput {
 	sessionId?: string;

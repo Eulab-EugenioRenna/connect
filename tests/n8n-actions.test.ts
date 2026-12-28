@@ -4,10 +4,12 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {automationFixture} from './automation-fixture.mjs';
 import {runOutbox,reconcileOutbox} from '../dist/server/apps/runner/src/outbox.js';
+import {saveChatNames} from '../dist/server/apps/runner/src/history-sync.js';
 import {Unconfirmed} from '../dist/server/apps/runner/src/openwa.js';
 
 async function actionsFixture(){
  const h=await automationFixture();
+ if(!(await h.pg.query("SELECT to_regclass('wa_contacts') AS t")).rows[0].t)await h.pg.exec(await readFile('infra/postgres/009-whatsapp-unlocked.sql','utf8'));
  await h.pg.exec(await readFile('infra/postgres/027-n8n-connections.sql','utf8'));
  const migration=await readFile('infra/postgres/029-n8n-message-commands.sql','utf8');
  await h.pg.exec(migration);
@@ -53,6 +55,28 @@ test('n8n sessions: returns only open sessions for the connection archive that s
   assert.deepEqual((await h.call(c,'/sessions')).body,{sessions:[]});
   const eventsOnly=await h.connect(['n8n.events']);
   assert.equal((await h.call(eventsOnly,'/sessions')).status,403);
+ }finally{await h.close();}
+});
+
+test('n8n recipients: names and IDs of the connection archive only, searchable, groups first, never message content',async()=>{
+ const h=await actionsFixture();try{
+  const c=await h.connect(['n8n.send']),other=randomUUID();
+  await h.q('INSERT INTO wa_archives(id,installation_id,number) VALUES($1,$2,$3)',[other,h.installation,'15550000003']);
+  await saveChatNames({query:h.q} as any,h.archive,[{id:'120363000000000001@g.us',name:'Regia 100%'},{id:'15550000011@c.us',name:'Anna'},{id:'status@broadcast',name:'Stato'},{id:'15550000012@c.us'}]);
+  await saveChatNames({query:h.q} as any,other,[{id:'120363000000000009@g.us',name:'Altro numero'}]);
+  await h.q("INSERT INTO messages(id,session_id,archive_id,provider_id,chat_id,direction,kind,body) VALUES($1,$2,$3,'p1','15550000013@c.us','inbound','chat','{\"text\":\"segreto\"}')",[randomUUID(),h.session,h.archive]);
+  const all=await h.call(c,'/recipients');assert.equal(all.status,200,all.text);
+  assert.deepEqual(all.body.recipients,[{id:'120363000000000001@g.us',name:'Regia 100%',kind:'group'},{id:'15550000011@c.us',name:'Anna',kind:'contact'},{id:'15550000013@c.us',name:null,kind:'contact'}]);
+  assert(!all.text.includes('segreto'));
+  const ids=async(q:string)=>(await h.call(c,'/recipients?q='+encodeURIComponent(q))).body.recipients.map((r:any)=>r.id);
+  assert.deepEqual(await ids('REGIA'),['120363000000000001@g.us']);assert.deepEqual(await ids('0%'),['120363000000000001@g.us']);assert.deepEqual(await ids('0013'),['15550000013@c.us']);
+  // A later refresh changes the name and keeps the rest of the profile.
+  await h.q("UPDATE wa_contacts SET profile=profile||'{\"avatar\":\"https://x\"}' WHERE chat_id='15550000011@c.us'");
+  await saveChatNames({query:h.q} as any,h.archive,[{id:'15550000011@c.us',name:'Anna B'}]);
+  const saved=(await h.q("SELECT profile FROM wa_contacts WHERE chat_id='15550000011@c.us'")) as any;const profile=(saved.rows??saved)[0].profile;
+  assert.equal(profile.name,'Anna B');assert.equal(profile.avatar,'https://x');
+  assert.equal((await h.call(await h.connect(['n8n.verify']),'/recipients')).status,403);
+  assert.equal((await h.call(c,'/recipients?x=1')).status,400);
  }finally{await h.close();}
 });
 

@@ -1,4 +1,4 @@
-import {Body,Controller,Get,Headers,HttpCode,Param,Post,Req} from '@nestjs/common';
+import {Body,Controller,Get,Headers,HttpCode,Param,Post,Query,Req} from '@nestjs/common';
 import {ModuleRef} from '@nestjs/core';
 import {ApiTags} from '@nestjs/swagger';
 import {z} from 'zod';
@@ -9,6 +9,7 @@ import {N8nEndpoint,n8nContext} from './connection.guard.js';
 import {N8nActionsService} from './actions.service.js';
 
 const verifySchema=z.object({function:key}).strict();
+const recipientsSchema=z.object({q:z.string().trim().max(100).optional()}).strict();
 const sendSchema=z.object({
  sessionId:uuid.optional(),
  chatId:z.string().max(100).transform((value,ctx)=>{try{return whatsappRecipient(value);}catch(error){ctx.addIssue({code:'custom',message:(error as Error).message});return z.NEVER;}}),
@@ -22,6 +23,10 @@ export class N8nActionsController {
 
  @Get('sessions') @N8nEndpoint('n8n.verify') sessions(@Req() req:{n8n?:unknown}){
   return this.actions.sessions(n8nContext(req));
+ }
+ /** Groups and contacts the number already knows: names and IDs only, never messages. */
+ @Get('recipients') @N8nEndpoint('n8n.send') recipients(@Req() req:{n8n?:unknown},@Query() query:unknown){
+  return this.actions.recipients(n8nContext(req),parse(recipientsSchema,query).q||null);
  }
  @Post('messages') @N8nEndpoint('n8n.send') @ApiInput(sendSchema)
  send(@Req() req:{n8n?:unknown;n8nConnection?:unknown},@Body() body:unknown,@Headers('idempotency-key') idempotencyKey:unknown){

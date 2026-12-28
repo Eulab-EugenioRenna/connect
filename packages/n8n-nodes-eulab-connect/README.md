@@ -29,8 +29,8 @@ npm install n8n-nodes-eulab-connect
 
 ```sh
 cd packages/n8n-nodes-eulab-connect
-npm ci && npm run build && npm pack      # creates n8n-nodes-eulab-connect-0.1.0.tgz
-cd ~/.n8n/nodes && npm install /path/to/n8n-nodes-eulab-connect-0.1.0.tgz
+npm ci && npm run build && npm pack      # creates n8n-nodes-eulab-connect-0.2.0.tgz
+cd ~/.n8n/nodes && npm install /path/to/n8n-nodes-eulab-connect-0.2.0.tgz
 ```
 
 Requirements: n8n with community nodes enabled (`N8N_COMMUNITY_PACKAGES_ENABLED=true`, the default) and Node.js 20.15 or later.

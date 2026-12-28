@@ -25,6 +25,21 @@ export class N8nActionsService {
   return {sessions:rows.map(row=>({id:row.id,label:null,number:row.number,state:row.state}))};
  }
 
+ async recipients(context:N8nContext,search:string|null){
+  // Same scope as sessions: only the connection's archive, and only while it serves this installation.
+  const rows=await this.db.query<{id:string;name:string|null;is_group:boolean}>(`WITH known AS (
+    SELECT chat_id,max(occurred_at) AS last_at FROM messages WHERE archive_id=$1 GROUP BY chat_id
+    UNION ALL SELECT chat_id,NULL FROM wa_contacts WHERE archive_id=$1
+   ), chats AS (SELECT chat_id,max(last_at) AS last_at FROM known WHERE chat_id ~ '^[0-9]{5,20}@(c[.]us|g[.]us|lid)$' GROUP BY chat_id),
+   named AS (SELECT k.chat_id AS id,k.last_at,k.chat_id LIKE '%@g.us' AS is_group,
+    COALESCE(NULLIF(c.profile->>'name',''),NULLIF(c.profile->>'pushName','')) AS name
+    FROM chats k LEFT JOIN wa_contacts c ON c.archive_id=$1 AND c.chat_id=k.chat_id)
+   SELECT id,name,is_group FROM named
+   WHERE wa_archive_serves($1::uuid,$2::uuid) AND ($3::text IS NULL OR strpos(lower(COALESCE(name,'')||' '||id),lower($3))>0)
+   ORDER BY is_group DESC,name IS NULL,lower(name),last_at DESC NULLS LAST,id LIMIT 200`,[context.archiveId,context.installationId,search]);
+  return {recipients:rows.map(row=>({id:row.id,name:row.name,kind:row.is_group?'group':'contact'}))};
+ }
+
  verify(connection:unknown,permission:string){
   // Reuse the delegation policy via the connection service. No caller-supplied identity.
   return this.ref.get(N8nConnectionService,{strict:false}).evaluate(connection,[permission]);
