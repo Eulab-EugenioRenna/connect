@@ -139,14 +139,19 @@ test('Pagamento: registrazione, pagamento, attivazione automatica con la stessa 
   assert.equal(portal.status,200,JSON.stringify(portal.body));assert.match(portal.body.url,/^https:\/\/billing\.stripe\.test\/cus_1/);
   assert.equal((await call('/v1/billing/portal','POST',{localTenantId:tenant,returnUrl:'https://evil.example/'})).status,400);
   const v0=(await call('/v1/billing/subscription?localTenantId='+tenant,'GET')).body.version;
-  // rinnovo non pagato: past_due, accesso ancora aperto
+  // Primo rinnovo non pagato: sospensione immediata; il cliente recupera il pagamento dal portale, non da un nuovo checkout.
   stripe.subs.get(sub).status='past_due';
-  await stripeEvent('evt_3','invoice.payment_failed',{subscription:sub});
-  ev=await events(h);assert.equal(ev.at(-1).payload.reason,'payment_failed');assert.equal(ev.at(-1).payload.subscription.access,true);assert.equal(ev.at(-1).payload.subscription.version,v0+1);
+  assert.equal((await stripeEvent('evt_3','invoice.payment_failed',{subscription:sub})).status,200);
+  ev=await events(h);assert.equal(ev.at(-1).payload.reason,'payment_failed');assert.equal(ev.at(-1).payload.subscription.access,false);assert.equal(ev.at(-1).payload.subscription.version,v0+1);
+  assert.equal((await h.store.query('SELECT state FROM licenses WHERE customer_id=$1',[row.customer_id]))[0].state,'suspended');
+  assert.equal((await call('/v1/billing/checkout','POST',{localTenantId:tenant,plan:'pro',cycle:'month',addons:[],successUrl:origin+'/ok',cancelUrl:origin+'/no'},{'Idempotency-Key':'duplicate-past-due'})).body.code,'already_subscribed');
+  assert.equal((await call('/v1/billing/portal','POST',{localTenantId:tenant,returnUrl:origin+'/app/impostazioni'})).status,200);
   // passaggio a Base senza Design Pro: le funzioni tolte escono anche dai ruoli
   const role=(await h.store.query("SELECT id FROM roles WHERE customer_id=$1 AND app_id='menu-ai'",[row.customer_id]))[0].id;
   assert.ok((await h.store.query("SELECT 1 FROM role_permissions WHERE role_id=$1 AND permission_key='promo.own'",[role])).length);
-  Object.assign(stripe.subs.get(sub),{status:'active',prices:['price_menu-ai.base.month']});
+  stripe.subs.get(sub).status='active';
+  await stripeEvent('evt_3_recovered','invoice.paid',{subscription:sub});
+  stripe.subs.get(sub).prices=['price_menu-ai.base.month'];
   await stripeEvent('evt_4','customer.subscription.updated',{id:sub});
   ev=await events(h);assert.equal(ev.at(-1).payload.reason,'plan_changed');assert.equal(ev.at(-1).payload.subscription.plan,'base');assert.deepEqual(ev.at(-1).payload.subscription.addons,[]);
   assert.deepEqual(await bought(),['menu.edit']);
@@ -286,9 +291,20 @@ test('Pausa e accesso solo per pagare: servizio spento, giorni conservati e rest
   assert.ok((await login()).body.context.user.permissions.length>0);
   assert.equal((await call('/v1/billing/resume','POST',{localTenantId:tenant},{'Idempotency-Key':'resume-2'})).body.code,'not_paused');
   // con un rinnovo da pagare o una disdetta in corso la pausa non si può
-  stripe.subs.get(sub).status='past_due';await stripeEvent('evt_p2','invoice.payment_failed',{subscription:sub});
+  stripe.subs.get(sub).status='past_due';await stripeEvent('evt_p2','customer.subscription.updated',{id:sub});
+  assert.equal((await access()).reason,'billing_only');
+  assert.equal((await policy.check({subject,installationId,admin:false} as any,installationId,'menu.edit')).allowed,false);
+  assert.equal((await events(h)).at(-1).payload.reason,'payment_failed');
+  await h.store.query("UPDATE app_local_users SET role='manager' WHERE subject=$1",[subject]);
+  assert.equal((await access()).canLogin,false,'una sessione già aperta di un membro non autorizza altre operazioni');
+  await h.store.query("UPDATE app_local_users SET role='owner' WHERE subject=$1",[subject]);
   assert.equal((await call('/v1/billing/pause','POST',{localTenantId:tenant},{'Idempotency-Key':'pause-2'})).body.code,'not_pausable');
-  Object.assign(stripe.subs.get(sub),{status:'active',cancelAtPeriodEnd:true});await stripeEvent('evt_p3','customer.subscription.updated',{id:sub});
+  Object.assign(stripe.subs.get(sub),{status:'active'});await stripeEvent('evt_p_recovered','invoice.paid',{subscription:sub});
+  assert.equal((await policy.check({subject,installationId,admin:false} as any,installationId,'menu.edit')).allowed,true);
+  await stripeEvent('evt_p_late_failure','invoice.payment_failed',{subscription:sub});
+  assert.equal((await access()).functions.some(f=>f.key==='menu.edit'),true,'un vecchio evento di errore non riapre la sospensione');
+  Object.assign(stripe.subs.get(sub),{cancelAtPeriodEnd:true});await stripeEvent('evt_p3','customer.subscription.updated',{id:sub});
+  assert.equal((await access()).functions.some(f=>f.key==='menu.edit'),true,'disdetta programmata non chiude il periodo già pagato');
   assert.equal((await call('/v1/billing/pause','POST',{localTenantId:tenant},{'Idempotency-Key':'pause-3'})).body.code,'not_pausable');
   // disdetto: il titolare entra solo per pagare; una persona della squadra no
   stripe.subs.get(sub).status='canceled';await stripeEvent('evt_p4','customer.subscription.deleted',{id:sub});

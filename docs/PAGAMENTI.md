@@ -4,7 +4,7 @@ Versione **1 (bozza del 20/12/2026: catalogo dichiarato dal prodotto, una passwo
 
 Stato verificato il **26/12/2026** su `main` (`8db35f1`): il gateway Connect è implementato (catalogo, checkout, webhook Stripe, attivazione, portale, pausa/ripresa e admin Pagamenti; task EUL-2019 ed EUL-2020). La prova automatica usa Stripe simulato: non sostituisce il collaudo con Stripe autentico in modalità test. Secondo lo stato di progetto, in produzione la vendita online resta spenta e nessun catalogo è pubblicato sullo Stripe reale; questa verifica del codice non certifica la configurazione corrente del server.
 
-**Parti del contratto ancora da completare:** `limits.users` è dichiarabile ma non applicato; il percorso amministrativo `source: "contract"` non è implementato. La revoca della singola app esiste nelle API e nel client server; la facciata `application.team` espone per ora solo `createUser`. Il ruolo del pagante è `owner`. La regola attuale mantiene accesso in `past_due` (§ 6) e accesso del solo titolare alla pagina pagamenti (§ 10): non equivale a bloccare tutti al primo incasso fallito. Confronto e piano residuo: [EUL-2019](https://paperclip.eulab.cloud/EUL/issues/EUL-2019#document-confronto-main).
+**Parti del contratto ancora da completare:** `limits.users` è dichiarabile ma non applicato; il percorso amministrativo `source: "contract"` non è implementato. La revoca della singola app esiste nelle API e nel client server; la facciata `application.team` espone per ora solo `createUser`. Il ruolo del pagante è `owner`. Decisione del 29/12/2026: il primo rinnovo non pagato sospende le funzioni (§ 6); solo il titolare può entrare per pagare (§ 10). Confronto e piano residuo: [EUL-2019](https://paperclip.eulab.cloud/EUL/issues/EUL-2019#document-confronto-main).
 
 ## 1. Regole di fondo
 
@@ -111,7 +111,7 @@ cliente **già attivo** senza abbonamento (per esempio un cliente migrato, o uno
 
 Risposta `201`: `{ "checkoutId": "co_…", "url": "https://checkout.stripe.com/…", "expiresAt": "…" }`. Il prodotto manda il cliente su `url`. `{CHECKOUT_ID}` in `successUrl` viene sostituito da Connect. `successUrl` e `cancelUrl` devono stare su un'origine registrata per la sorgente.
 
-Errori: `409 already_subscribed` se c'è già un abbonamento con `access: true` (si usa `change`); `409 billing_disabled` se la vendita online dell'app è spenta; `404` se la richiesta di attivazione o il `localTenantId` non appartengono alla sorgente.
+Errori: `409 already_subscribed` se c'è già un abbonamento con `access: true` (si usa `change`) o `past_due` (il titolare regolarizza il rinnovo dal portale, senza creare un abbonamento nuovo); `409 billing_disabled` se la vendita online dell'app è spenta; `404` se la richiesta di attivazione o il `localTenantId` non appartengono alla sorgente.
 
 ### 4.2 `POST /v1/billing/checkout/confirm`
 
@@ -204,10 +204,10 @@ Il piano decide le funzioni **comprate** dalla licenza; ogni cambio di piano o d
 
 | `status` | `access` |
 |---|---|
-| `trialing`, `active`, `past_due` | `true` |
-| tutti gli altri | `false` |
+| `trialing`, `active` (con piano riconosciuto) | `true` |
+| `past_due` e tutti gli altri | `false` |
 
-Chi disdice resta `active` con `cancelAtPeriodEnd: true` fino a `currentPeriodEnd`, poi diventa `canceled`. Chi non paga un rinnovo resta `past_due` finché Stripe riprova (tempi impostati nella Dashboard di Stripe), poi `canceled` o `unpaid`: la tolleranza si regola lì, non nel codice.
+Chi disdice mantiene l'accesso fino a `currentPeriodEnd` se resta in regola (`cancelAtPeriodEnd: true`), poi diventa `canceled`. Al primo rinnovo non pagato, appena Connect rileva `past_due`, le funzioni sono sospese. Stripe può ritentare l'incasso ma non concede accesso durante i tentativi; se il pagamento riesce e Stripe torna `active`, Connect ripristina le funzioni salvo sospensione amministrativa.
 
 Quando `access` è `false` Connect sospende anche la licenza: le funzioni cadono ovunque, non solo nel prodotto. L'accesso SSO cade per tutti tranne il **titolare**, che entra solo per pagare o riprendere (§ 10).
 
