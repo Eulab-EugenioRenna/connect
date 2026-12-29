@@ -27,7 +27,7 @@ export const webhookEndpointSchema=z.object({url:url}).strict();
 
 /** JSON con chiavi ordinate: jsonb di PostgreSQL non conserva l'ordine delle chiavi. */
 const canonical=(v:unknown)=>JSON.stringify(v??null,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.entries(x).sort(([a],[b])=>a<b?-1:1)):x);
-const ACCESS=new Set(['trialing','active','past_due']);
+const ACCESS=new Set(['trialing','active']);
 const fail=(status:number,code:string,message:string)=>new HttpException({statusCode:status,code,message},status);
 
 type Source={id:string;appId:string;origins:string[]};
@@ -87,6 +87,7 @@ export class BillingService {
   }else{
    customerId=await this.tenant(source,b.localTenantId);
    const [live]=await this.db.query('SELECT access,status,stripe_customer_id FROM billing_subscriptions WHERE customer_id=$1 AND app_id=$2 ORDER BY updated_at DESC LIMIT 1',[customerId,source.appId]);
+   if(live?.status==='past_due')throw fail(409,'already_subscribed','Rinnovo non pagato: saldalo dal portale pagamenti');
    if(live?.access)throw fail(409,'already_subscribed','Abbonamento già attivo: usa change');
    // In pausa c'è già un abbonamento con i giorni da parte: si riprende (§ 4.6), non se ne apre un secondo.
    if(live?.status==='paused')throw fail(409,'subscription_paused','Abbonamento in pausa: usa resume');
@@ -284,7 +285,8 @@ export class BillingService {
   const changed=activated||row.status!==state.status||row.access!==state.access||row.plan!==state.plan||row.cycle!==state.cycle||JSON.stringify(row.addons)!==JSON.stringify(state.addons)
    ||String(row.current_period_end?.valueOf()??'')!==String(state.currentPeriodEnd?.valueOf()??'')||row.cancel_at_period_end!==state.cancelAtPeriodEnd||canonical(row.last_payment)!==canonical(state.lastPayment)||canonical(row.pause)!==canonical(state.pause);
   if(!changed)return row;
-  const why=reason==='updated'?this.reasonOf(row,state):reason;
+  const why=state.status==='past_due'&&(row.status!=='past_due'||row.access)?'payment_failed':
+   ['updated','payment_failed'].includes(reason)?this.reasonOf(row,state):reason;
   const updated=await this.db.transaction(async tx=>{
    const r=(await tx.query<Sub>(`UPDATE billing_subscriptions SET status=$2,access=$3,plan=$4,cycle=$5,addons=$6,current_period_end=$7,cancel_at_period_end=$8,last_payment=$9,
     stripe_customer_id=$10,pause=$11,version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,[row.id,state.status,state.access,state.plan,state.cycle,JSON.stringify(state.addons),state.currentPeriodEnd,state.cancelAtPeriodEnd,state.lastPayment?JSON.stringify(state.lastPayment):null,remote.customer,state.pause?JSON.stringify(state.pause):null])).rows[0];

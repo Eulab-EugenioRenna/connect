@@ -31,6 +31,7 @@ async function fixture(){
  const codes=new Map<string,{nonce:string;challenge:string}>(),refreshTokens=new Set(['refresh-first']);
  const context={tenant:{id:'workspace-1',name:'Workshop',slug:'workshop'},binding:{installationId:'installation-1',customerId:'customer-1',secret:'installation-secret'},user:{id:'user-1',subject:'subject-1',email:'person@example.test',firstName:'Person',lastName:'Example',role:'owner' as const,permissions:['projects.read']}};
  let mirrorStatus=201,contextStatus=200,accessStatus=200;
+ let billingOnly=false;
  let malformed=false,known=true,request:any;const received:any[]=[];
  const server=createServer(async(req,res)=>{
   let raw='';for await(const chunk of req)raw+=chunk;const url=new URL(req.url!,base),path=url.pathname;
@@ -56,8 +57,8 @@ async function fixture(){
   if(path==='/v1/app-onboarding/requests'){received.push(JSON.parse(raw));request={requestId:'request-1',state:'pending',nextAction:'wait'};return json(request);}
   if(path==='/v1/app-onboarding/password-recovery'){received.push(JSON.parse(raw));return json({requestId:'request-1',state:'pending',nextAction:'wait'});}
   if(path==='/v1/access'&&accessStatus!==200)return json({message:'Unavailable'},accessStatus);
-  if(path==='/v1/access')return json({canLogin:!revoked,appId:'workshop',installationId:context.binding.installationId,subject:context.user.subject,localUserId:badAccess?'foreign-user':context.user.id});
-  if(path==='/v1/authorize')return json({allowed:!revoked,reason:'permission'});
+  if(path==='/v1/access')return json({canLogin:!revoked,reason:billingOnly?'billing_only':'granted',appId:'workshop',installationId:context.binding.installationId,subject:context.user.subject,localUserId:badAccess?'foreign-user':context.user.id});
+  if(path==='/v1/authorize')return json({allowed:!revoked&&!billingOnly,reason:billingOnly?'license_suspended':'permission'});
   if(path==='/v1/users/mirror'){
    const body=JSON.parse(raw);received.push({mirror:body,headers:req.headers});if(mirrorStatus===0){res.destroy();return;}
    return json(mirrorStatus===201?{installationId:context.binding.installationId,customerId:context.binding.customerId,appId:'workshop',sourceId:'workshop-dev',localTenantId:context.tenant.id,localUserId:body.localUserId,subject:'created-subject',created:true,status:'created',ssoSetupRequired:false,roleIds:body.application.roleIds,applicationAccess:true}:{code:mirrorStatus===400?'mirror_password_rejected':'mirror_test_denied',message:'Safe business error'},mirrorStatus);
@@ -75,7 +76,7 @@ async function fixture(){
  const cookies=(directives:CookieDirective[])=>{for(const c of directives)browser.cookies[c.name]=c.value;};
  async function callback(){const start=await a.auth.signIn({email:context.user.email},browser);assert.equal(start.status,'redirect');if(start.status!=='redirect')throw Error();cookies(start.cookies);const u=new URL(start.url),code=randomUUID();codes.set(code,{nonce:u.searchParams.get('nonce')!,challenge:u.searchParams.get('code_challenge')!});return {state:u.searchParams.get('state')!,code};}
  async function session(){const input=await callback(),h=await b.auth.callback(input,browser);cookies(h.cookies);const exchange=await a.auth.exchange(h.handoff,browser);cookies(exchange.cookies);return exchange.session.sessionId;}
- return {codeFor:(url:string)=>{const u=new URL(url),code=randomUUID();codes.set(code,{nonce:u.searchParams.get('nonce')!,challenge:u.searchParams.get('code_challenge')!});return {state:u.searchParams.get('state')!,code};},a,b,config,browser,memory,store,pool,context,received,cookies,callback,session,get counts(){return {legacyCalls,provisions,refreshes};},set:(v:any)=>{if('contextStatus'in v)contextStatus=v.contextStatus;if('accessStatus'in v)accessStatus=v.accessStatus;if('mirrorStatus'in v)mirrorStatus=v.mirrorStatus;if('malformed'in v)malformed=v.malformed;if('known'in v)known=v.known;if('request'in v)request=v.request;if('revoked'in v)revoked=v.revoked;if('required'in v)required=v.required;if('badAccess'in v)badAccess=v.badAccess;if('badSubject'in v)badSubject=v.badSubject;if('uncertain'in v)uncertain=v.uncertain;if('provisionFail'in v)provisionFail=v.provisionFail;},close:async()=>{await pool?.end();await secondPool?.end();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}};
+ return {codeFor:(url:string)=>{const u=new URL(url),code=randomUUID();codes.set(code,{nonce:u.searchParams.get('nonce')!,challenge:u.searchParams.get('code_challenge')!});return {state:u.searchParams.get('state')!,code};},a,b,config,browser,memory,store,pool,context,received,cookies,callback,session,setBillingOnly:(enabled:boolean)=>{billingOnly=enabled;},get counts(){return {legacyCalls,provisions,refreshes};},set:(v:any)=>{if('contextStatus'in v)contextStatus=v.contextStatus;if('accessStatus'in v)accessStatus=v.accessStatus;if('mirrorStatus'in v)mirrorStatus=v.mirrorStatus;if('malformed'in v)malformed=v.malformed;if('known'in v)known=v.known;if('request'in v)request=v.request;if('revoked'in v)revoked=v.revoked;if('required'in v)required=v.required;if('badAccess'in v)badAccess=v.badAccess;if('badSubject'in v)badSubject=v.badSubject;if('uncertain'in v)uncertain=v.uncertain;if('provisionFail'in v)provisionFail=v.provisionFail;},close:async()=>{await pool?.end();await secondPool?.end();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}};
 }
 const rejectsCode=(fn:()=>Promise<unknown>,code:string)=>assert.rejects(fn,(e:any)=>e instanceof ConnectApplicationError&&e.code===code);
 
@@ -100,6 +101,17 @@ test('Application: two instances serialize refresh, deny foreign resources and h
   assert.equal((await f.a.access.authorize(id,'projects.read',{tenantId:'foreign'})).allowed,false);assert.equal((await f.a.access.authorize(id,'projects.read',{tenantId:'workspace-1'})).allowed,true);
   f.set({revoked:true});await rejectsCode(()=>f.b.auth.resolve(id),'access_denied');await rejectsCode(()=>f.a.auth.resolve(id),'session_expired');
   f.set({revoked:false});const id2=await f.session();await Promise.allSettled([f.a.auth.refresh(id2),f.b.auth.logout(id2,f.browser)]);await rejectsCode(()=>f.a.auth.resolve(id2),'session_expired');assert.equal((await f.a.auth.logout(id2,f.browser)).providerRevoked,null);
+ }finally{await f.close();}
+});
+test('Application: a preexisting owner session can sign in for billing but cannot use product functions while suspended',async()=>{
+ const f=await fixture();try{
+  const id=await f.session(),tenant={tenantId:'workspace-1'};
+  assert.equal((await f.a.access.authorize(id,'projects.read',tenant)).allowed,true);
+  f.setBillingOnly(true);
+  assert.equal((await f.b.auth.resolve(id)).sessionId,id);
+  assert.deepEqual(await f.b.access.authorize(id,'projects.read',tenant),{allowed:false,reason:'license_suspended'});
+  f.setBillingOnly(false);
+  assert.equal((await f.a.access.authorize(id,'projects.read',tenant)).allowed,true);
  }finally{await f.close();}
 });
 test('Application: ambiguous rotating grant is never retried, even by another instance',async()=>{
