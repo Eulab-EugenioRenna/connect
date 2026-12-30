@@ -65,6 +65,39 @@ async function setup(h:any){
 
 const events=(h:any)=>h.store.query("SELECT e.payload,(SELECT count(*)::int FROM deliveries d WHERE d.event_id=e.id) AS deliveries FROM events e WHERE kind='billing.subscription.updated' ORDER BY created_at,(payload->'subscription'->>'version')::int");
 
+const databaseUrl=process.env.BILLING_TEST_DATABASE_URL;
+test('PostgreSQL: due istanze non registrano due volte il rinnovo non pagato', {skip:!databaseUrl,timeout:15_000},async()=>{
+ const {BillingService}=await import('../dist/server/apps/api/src/billing.service.js');
+ const h=await harness({databaseUrl});try{
+  const {stripe,src,call,stripeEvent}=await setup(h);
+  assert.equal((await h.request('/v1/applications/menu-ai/billing/settings','PUT',{enabled:true})).status,200);
+  assert.equal((await call('/v1/billing/webhook','PUT',{url:origin+'/api/connect/events'})).status,200);
+  const signup=await call('/v1/app-onboarding/requests','POST',{schemaVersion:1,appId:'menu-ai',sourceId:src.id,kind:'activation',companyName:'Bar Replay',
+   applicant:{email:'owner@replay.test',firstName:'Ari',lastName:'Replay'},initialPassword:'Replay-Password-42!'},{'Idempotency-Key':'signup-replay'});
+  assert.equal(signup.status,201);
+  assert.equal((await call('/v1/billing/checkout','POST',{activationRequestId:signup.body.requestId,plan:'pro',cycle:'month',addons:[],successUrl:origin+'/ok',cancelUrl:origin+'/no'},{'Idempotency-Key':'pay-replay'})).status,201);
+  const sub=stripe.pay([...stripe.sessions.values()][0].id);
+  assert.equal((await stripeEvent('evt_start','checkout.session.completed',{mode:'subscription',subscription:sub})).status,200);
+  // Riproduce un past_due registrato quando la regola precedente lasciava attivo l'accesso.
+  await h.store.query("UPDATE billing_subscriptions SET status='past_due' WHERE stripe_subscription_id=$1",[sub]);
+  stripe.subs.get(sub).status='past_due';
+  const payload=Buffer.from(JSON.stringify({id:'evt_renewal',type:'invoice.payment_failed',data:{object:{subscription:sub}}}));
+  const deferred=Promise.withResolvers<void>();let arrivals=0;
+  const store={...h.store,transaction:async (fn:any)=>{
+   if(++arrivals<=2){if(arrivals===2)deferred.resolve();await deferred.promise;}
+   return h.store.transaction(fn);
+  }};
+  const instance=()=>new BillingService(store as any,stripe as any,{} as any,{} as any,{} as any);
+  const results=await Promise.all([instance().webhook(payload,'ok'),instance().webhook(payload,'ok')]);
+  assert.equal(arrivals>=2,true,'entrambe le istanze raggiungono il tentativo concorrente');
+  assert.ok(results.every(r=>r.received));
+  assert.deepEqual((await events(h)).map((e:any)=>[e.payload.reason,e.payload.subscription.version,e.deliveries]),[['checkout_completed',1,1],['payment_failed',2,1]]);
+  assert.deepEqual(await h.store.query('SELECT state,suspended_by FROM licenses WHERE customer_id=(SELECT customer_id FROM billing_subscriptions WHERE stripe_subscription_id=$1)',[sub]),[{state:'suspended',suspended_by:'billing'}]);
+  assert.equal((await h.store.query("SELECT count(*)::int AS n FROM audit WHERE action='billing.subscription.sync' AND detail->>'reason'='payment_failed'"))[0].n,1);
+  assert.equal((await stripeEvent('evt_renewal','invoice.payment_failed',{subscription:sub})).body.duplicate,true);
+ }finally{await h.close();}
+});
+
 test('Pagamento: registrazione, pagamento, attivazione automatica con la stessa password, evento al prodotto',async()=>{
  const h=await harness();try{
   const {stripe,users,src,call,stripeEvent}=await setup(h);

@@ -291,7 +291,7 @@ export class BillingService {
    return {received:true};
   }catch(error){
    // Errore = 500: Stripe riprova più tardi con lo stesso evento.
-   await this.db.query('UPDATE billing_stripe_events SET error=$2 WHERE id=$1',[e.id,(error instanceof Error?error.message:'errore').slice(0,500)]);
+   await this.db.query('UPDATE billing_stripe_events SET error=$2 WHERE id=$1 AND processed_at IS NULL',[e.id,(error instanceof Error?error.message:'errore').slice(0,500)]);
    throw error;
   }
  }
@@ -305,8 +305,18 @@ export class BillingService {
  }
 
  private async syncNow(id:string,reason:string):Promise<Sub|null>{
-  const remote=await this.stripe.retrieveSubscription(id);
+  for(let attempt=0;attempt<4;attempt++){
+   const result=await this.syncAttempt(id,reason);
+   if(result!==undefined)return result;
+  }
+  throw fail(503,'billing_sync_busy','Abbonamento aggiornato in parallelo: riprova');
+ }
+
+ private async syncAttempt(id:string,reason:string):Promise<Sub|null|undefined>{
   let [row]=await this.db.query<Sub>('SELECT * FROM billing_subscriptions WHERE stripe_subscription_id=$1',[id]);
+  // Leggiamo la versione prima di Stripe: uno snapshot remoto già superato non può sovrascrivere una versione nuova.
+  const expectedVersion=row?.version??0,expectedPendingPlan=row?.pending_plan??null;
+  const remote=await this.stripe.retrieveSubscription(id);
   const [checkout]=row?.checkout_id?await this.db.query('SELECT * FROM billing_checkouts WHERE id=$1',[row.checkout_id]):remote.metadata.checkout_id?await this.db.query('SELECT * FROM billing_checkouts WHERE id=$1',[remote.metadata.checkout_id]):[];
   if(!row&&!checkout)return null; // abbonamento non nato da Connect: non è nostro
   const appId=row?.app_id||checkout.app_id,state=await this.stateOf(appId,remote);
@@ -323,16 +333,19 @@ export class BillingService {
   // Primo pagamento di un cliente nuovo: Connect completa da solo la pratica di attivazione (§ 5).
   let activated=false;
   if(!row.customer_id&&state.access&&checkout?.activation_request_id){row=await this.activate(row,checkout.activation_request_id,state.functions);activated=!!row.customer_id;}
-  const changed=activated||row.status!==state.status||row.access!==state.access||row.plan!==state.plan||row.cycle!==state.cycle||JSON.stringify(row.addons)!==JSON.stringify(state.addons)
-   ||String(row.current_period_end?.valueOf()??'')!==String(state.currentPeriodEnd?.valueOf()??'')||row.cancel_at_period_end!==state.cancelAtPeriodEnd||canonical(row.last_payment)!==canonical(state.lastPayment)||canonical(row.pause)!==canonical(state.pause);
   const pendingPlan=await this.planOf(appId,remote.pendingPrices??[]);
-  if(!changed){
-   if(row.pending_plan!==pendingPlan)await this.db.query('UPDATE billing_subscriptions SET pending_plan=$2 WHERE id=$1',[row.id,pendingPlan]);
-   return row;
-  }
-  const why=state.status==='past_due'&&(row.status!=='past_due'||row.access)?'payment_failed':
-   ['updated','payment_failed'].includes(reason)?this.reasonOf(row,state):reason;
-  const updated=await this.db.transaction(async tx=>{
+  return this.db.transaction(async tx=>{
+   const current=(await tx.query<Sub>('SELECT * FROM billing_subscriptions WHERE id=$1 FOR UPDATE',[row.id])).rows[0];
+   // Una seconda istanza può aver già scritto licenza, evento e audit. Rileggere Stripe prima di riprovare.
+   if(!current||current.version!==expectedVersion||current.pending_plan!==expectedPendingPlan)return undefined;
+   const changed=activated||current.status!==state.status||current.access!==state.access||current.plan!==state.plan||current.cycle!==state.cycle||JSON.stringify(current.addons)!==JSON.stringify(state.addons)
+    ||String(current.current_period_end?.valueOf()??'')!==String(state.currentPeriodEnd?.valueOf()??'')||current.cancel_at_period_end!==state.cancelAtPeriodEnd||canonical(current.last_payment)!==canonical(state.lastPayment)||canonical(current.pause)!==canonical(state.pause);
+   if(!changed){
+    if(current.pending_plan===pendingPlan)return current;
+    return (await tx.query<Sub>('UPDATE billing_subscriptions SET pending_plan=$2 WHERE id=$1 RETURNING *',[current.id,pendingPlan])).rows[0];
+   }
+   const why=state.status==='past_due'&&(current.status!=='past_due'||current.access)?'payment_failed':
+    ['updated','payment_failed'].includes(reason)?this.reasonOf(current,state):reason;
    const r=(await tx.query<Sub>(`UPDATE billing_subscriptions SET status=$2,access=$3,plan=$4,cycle=$5,addons=$6,current_period_end=$7,cancel_at_period_end=$8,last_payment=$9,
     stripe_customer_id=$10,pause=$11,pending_plan=$12,version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,[row.id,state.status,state.access,state.plan,state.cycle,JSON.stringify(state.addons),state.currentPeriodEnd,state.cancelAtPeriodEnd,state.lastPayment?JSON.stringify(state.lastPayment):null,remote.customer,state.pause?JSON.stringify(state.pause):null,pendingPlan])).rows[0];
    if(r.customer_id){
@@ -342,7 +355,6 @@ export class BillingService {
    await audit(tx,'stripe','billing.subscription.sync',r.id,{status:r.status,access:r.access,plan:r.plan,cycle:r.cycle,addons:r.addons,version:r.version,reason:why});
    return r;
   });
-  return updated;
  }
 
  /** Stato Stripe tradotto nel modello di Connect: piano, ciclo e addon dai prezzi, funzioni comprate. */
