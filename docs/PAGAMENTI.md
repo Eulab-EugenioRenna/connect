@@ -4,7 +4,7 @@ Versione **1 (bozza del 20/12/2026: catalogo dichiarato dal prodotto, una passwo
 
 Stato verificato il **26/12/2026** su `main` (`8db35f1`): il gateway Connect è implementato (catalogo, checkout, webhook Stripe, attivazione, portale, pausa/ripresa e admin Pagamenti; task EUL-2019 ed EUL-2020). La prova automatica usa Stripe simulato: non sostituisce il collaudo con Stripe autentico in modalità test. Secondo lo stato di progetto, in produzione la vendita online resta spenta e nessun catalogo è pubblicato sullo Stripe reale; questa verifica del codice non certifica la configurazione corrente del server.
 
-**Parti del contratto ancora da completare:** `limits.users` è dichiarabile ma non applicato; il percorso amministrativo `source: "contract"` non è implementato. La revoca della singola app esiste nelle API e nel client server; la facciata `application.team` espone per ora solo `createUser`. Il ruolo del pagante è `owner`. Decisione del 29/12/2026: il primo rinnovo non pagato sospende le funzioni (§ 6); solo il titolare può entrare per pagare (§ 10). Confronto e piano residuo: [EUL-2019](https://paperclip.eulab.cloud/EUL/issues/EUL-2019#document-confronto-main).
+**Parti del contratto ancora da completare:** `limits.users` è applicato (§ 3.1, dal 30/12/2026); il percorso amministrativo `source: "contract"` non è implementato. La revoca della singola app esiste nelle API e nel client server; la facciata `application.team` espone per ora solo `createUser`. Il ruolo del pagante è `owner`. Decisione del 29/12/2026: il primo rinnovo non pagato sospende le funzioni (§ 6); solo il titolare può entrare per pagare (§ 10). Confronto e piano residuo: [EUL-2019](https://paperclip.eulab.cloud/EUL/issues/EUL-2019#document-confronto-main).
 
 ## 1. Regole di fondo
 
@@ -66,7 +66,7 @@ Regole della dichiarazione:
 - importi in centesimi; `taxBehavior` dice se i prezzi includono l'IVA (oggi `"inclusive"`, forfettario senza IVA: vedi § 12);
 - ogni funzione citata in `billing` deve esistere in `functions`;
 - un piano o un addon non si cancella: si toglie dalla vendita con `"archived": true`, così chi lo ha già non perde nulla;
-- `limits` (facoltativo, per esempio `{ "users": 5 }`) entra quando il prodotto adotta l'SSO.
+- `limits` (facoltativo, per esempio `{ "users": 5 }`): posti compresi nel piano, applicati da Connect (§ 3.1).
 
 Cosa fa Connect con la dichiarazione:
 
@@ -82,6 +82,24 @@ Un abbonamento = un piano + zero o più addon, tutti sullo stesso ciclo e nello 
 
 `GET /v1/billing/catalog` restituisce il catalogo pubblicato con i prezzi, per la pagina prezzi del prodotto.
 
+### 3.1 Posti del piano (`limits.users`)
+
+Vale il limite del piano **pubblicato**, mai quello della dichiarazione ancora da pubblicare. Senza `limits.users` non c'è limite. I `limits` degli addon non sono applicati.
+
+**Chi occupa un posto:** ogni persona con almeno un ruolo dell'app, contata una volta per azienda e app, **titolare compreso**, se l'appartenenza è abilitata, l'identità è attiva e l'accesso non è revocato. Revocare un accesso libera il posto. Più installazioni della stessa app non moltiplicano i posti.
+
+**Dove si controlla** (con un lucchetto per azienda e app, quindi due richieste insieme non prendono lo stesso ultimo posto): creazione dal prodotto (`/v1/users/mirror` con `application`), assegnazione ruoli e ripristino della squadra, migrazione degli utenti, appartenenze e identità riattivate dall'amministratore, collegamento WordPress che riabilita un'appartenenza, sblocco di una persona della registrazione aperta. Oltre il limite: `409 seat_limit_reached` con `limit`; nulla resta a metà. Ripetere una richiesta già riuscita non occupa un secondo posto.
+
+**Cambio piano e nuovo pagamento:** se la squadra attiva non sta nel piano richiesto, `change` e `checkout` rispondono `409 team_exceeds_plan` con `users` e `limit` **prima** di chiamare Stripe; pari capienza è valida. Nessuno viene espulso. Finché un cambio è in corso o in attesa di pagamento vale il limite più stretto fra piano attuale e richiesto. Per un'azienda senza abbonamento, una sessione di pagamento aperta (al massimo 24 ore) tiene il limite del suo piano.
+
+**Cosa non è coperto**, per scelta:
+
+- funzioni date alla singola persona e ruolo «Ospite» della registrazione aperta: non sono posti;
+- utenti locali o collegamenti WordPress senza ruolo: non sono posti;
+- licenze gestite a mano, senza abbonamento Stripe: nessun limite;
+- cambi di piano fatti dalla Dashboard Stripe: Connect li conosce solo dopo, non può impedirli; il nuovo limite blocca le aggiunte successive, senza espulsioni. Lo stesso se il catalogo pubblicato abbassa il limite di un piano;
+- il portale clienti non deve permettere il cambio piano: con limiti pubblicati Connect legge la configurazione e, se il cambio è acceso, non apre il portale (`503 portal_plan_change_enabled`).
+
 ## 4. Dal prodotto a Connect
 
 Chiamate **solo dal backend** del prodotto, mai dal browser.
@@ -90,7 +108,7 @@ Chiamate **solo dal backend** del prodotto, mai dal browser.
 - `Authorization: Bearer <segreto della sorgente>` e `X-Connect-Source: <sourceId>` (le stesse credenziali di `app-onboarding`, vedi [ATTIVAZIONE-MIGRAZIONE.md](ATTIVAZIONE-MIGRAZIONE.md))
 - JSON, `Cache-Control: no-store`
 - Le scritture vogliono `Idempotency-Key`: stessa chiave e stesso corpo = stessa risposta; stessa chiave e corpo diverso = `409 idempotency_conflict`
-- Errori: `{ "code": "...", "message": "..." }` con stato HTTP coerente. Codici: `unknown_plan`, `unknown_addon`, `already_subscribed`, `no_subscription`, `billing_disabled`, `activation_closed`, `tenant_suspended`, `idempotency_conflict`, `billing_unavailable`, `not_pausable`, `not_paused`, `subscription_paused`
+- Errori: `{ "code": "...", "message": "..." }` con stato HTTP coerente. Codici: `unknown_plan`, `unknown_addon`, `already_subscribed`, `no_subscription`, `billing_disabled`, `activation_closed`, `tenant_suspended`, `seat_limit_reached`, `team_exceeds_plan`, `portal_plan_change_enabled`, `idempotency_conflict`, `billing_unavailable`, `not_pausable`, `not_paused`, `subscription_paused`
 
 ### 4.1 `POST /v1/billing/checkout`
 
@@ -330,7 +348,7 @@ Idea di Eugenio (20/12/2026): un giorno **EULAB One**, un pagamento per tutti i 
 - Si usano anche le «Entitlements» di Stripe (funzioni agganciate ai prodotti)? Proposta: no, le funzioni comprate le calcola Connect, per non avere due fonti di verità.
 - Cambio prezzo per chi è già abbonato: proposta, resta al vecchio prezzo.
 - Per quanto restano i dati di chi ha `access: false`: lo decide ogni prodotto, non questo contratto.
-- Numero massimo di utenti per piano: entra quando il prodotto adotta l'SSO.
+- ~~Numero massimo di utenti per piano~~: deciso il 29/12/2026 e applicato (§ 3.1).
 
 
 ## Configurazione Stripe live (20/12/2026)

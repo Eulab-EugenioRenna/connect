@@ -9,6 +9,7 @@ import {parse,name,key,uuid} from './validation.js';
 import {required} from './config.js';
 import {TeamPolicy} from './team-policy.js';
 import {localId,sourceId} from './onboarding.schemas.js';
+import {guardSeats,seatHolders,seatLimit,seatLimitReached} from './seats.js';
 
 export const mirrorUserSchema=z.object({
  localUserId:name,
@@ -61,6 +62,7 @@ export class UserMirrorsController {
    // Serializes mirrors for this installation, including the legacy WordPress branch.
    const site=(await tx.query('SELECT * FROM installations WHERE id=$1 AND enabled=true FOR UPDATE',[installationId])).rows[0];
    if(!site||site.integration==='wordpress')throw new ForbiddenException({code:'application_installation_required',message:'Installazione applicativa non attiva'});
+   const checkSeats=await guardSeats(tx,site.customer_id,site.app_id);
    const policy=this.team.within(tx),c=await policy.context(req),d=await policy.guard(c,true);
    const [source]=(await tx.query('SELECT * FROM connect_sources WHERE id=$1 FOR SHARE',[a.sourceId])).rows;
    const bindings=(await tx.query('SELECT * FROM source_installation_bindings WHERE source_id=$1 AND installation_id=$2 FOR SHARE',[a.sourceId,installationId])).rows;
@@ -97,7 +99,11 @@ export class UserMirrorsController {
     return {installationId,customerId:c.customerId,appId:c.appId,sourceId:a.sourceId,localTenantId:a.localTenantId,localUserId:b.localUserId,subject:m.subject,roleIds:assigned,created:false,status:'already_linked',applicationAccess:true,ssoSetupRequired:await this.setupRequired(user)};
    }
    await audit(tx,c.subject,'identity.mirror.requested',b.localUserId,{sourceId:a.sourceId,installationId,passwordInitialized:b.initialPassword!==undefined});
-   const {user,created}=await this.mirrorIdentity(b,installationId,receipt);
+   // Un account nuovo occupa di certo un posto: a squadra piena non va creato nel provider.
+   const {user,created}=await this.mirrorIdentity(b,installationId,receipt,async()=>{
+    const limit=await seatLimit(tx,c.customerId,c.appId);
+    if(limit!==null&&(await seatHolders(tx,c.customerId,c.appId)).size>=limit)throw seatLimitReached(limit);
+   });
    policy.assertWithin(d,await policy.userPermissions(c,user.id),'Il destinatario possiede funzioni fuori delega');
    const occupied=(await tx.query('SELECT 1 FROM local_links WHERE installation_id=$1 AND subject=$2 UNION ALL SELECT 1 FROM app_local_users WHERE installation_id=$1 AND subject=$2',[installationId,user.id])).rows;
    if(occupied.length)this.conflict('mirror_mapping_conflict','Identità già collegata ad altro profilo locale');
@@ -114,6 +120,7 @@ export class UserMirrorsController {
    await tx.query(`INSERT INTO app_local_users(source_id,installation_id,app_id,local_tenant_id,local_user_id,subject,email,email_normalized,first_name,last_name,role,permissions,mirror_fingerprint)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,[a.sourceId,installationId,c.appId,a.localTenantId,b.localUserId,user.id,b.email,b.email.toLowerCase(),a.firstName,a.lastName,a.role,JSON.stringify(a.permissions),receipt]);
    for(const roleId of a.roleIds)await tx.query('INSERT INTO assignments(subject,customer_id,app_id,role_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',[user.id,c.customerId,c.appId,roleId]);
+   await checkSeats();
    const setup=await this.setupRequired(user);
    await audit(tx,c.subject,'identity.mirror.application.linked',user.id,{installationId,sourceId:a.sourceId,localTenantId:a.localTenantId,localUserId:b.localUserId,roleIds:a.roleIds,created});
    return {installationId,customerId:c.customerId,appId:c.appId,sourceId:a.sourceId,localTenantId:a.localTenantId,localUserId:b.localUserId,subject:user.id,username:user.username,roleIds:a.roleIds,created,status:created?'created':'recovered',applicationAccess:true,ssoSetupRequired:setup};
@@ -134,7 +141,7 @@ export class UserMirrorsController {
   const credentials=(await this.identities.request('/users/'+encodeURIComponent(user.id)+'/credentials')).body as {type:string}[];
   return !credentials.some(c=>c.type==='password')||!!user.requiredActions?.length;
  }
- private async mirrorIdentity(b:z.infer<typeof mirrorUserSchema>,installationId:string,fingerprint?:string){
+ private async mirrorIdentity(b:z.infer<typeof mirrorUserSchema>,installationId:string,fingerprint?:string,beforeCreate?:()=>Promise<void>){
   const proof=(username:string)=>createHmac('sha256',required('DATA_ENCRYPTION_KEY')).update(JSON.stringify([installationId,b.localUserId,username.toLowerCase()])).digest('hex');
   const found=(await this.identities.request('/users?'+new URLSearchParams({username:b.username,exact:'true',max:'2',briefRepresentation:'false'}))).body as any[];
   const matches=found.filter(u=>u.username.toLowerCase()===b.username.toLowerCase());
@@ -142,6 +149,7 @@ export class UserMirrorsController {
   let user=matches[0],created=false;
   if(user&&(user.attributes?.eulab_mirror_proof?.[0]!==proof(user.username)||(fingerprint&&user.attributes?.eulab_app_mirror_profile?.[0]!==fingerprint)))this.conflict('mirror_identity_conflict','Identità esistente senza prova corrispondente: nessuna unione per email');
   if(!user){
+   await beforeCreate?.();
    if(fingerprint){
     const profile=(await this.identities.request('/users/profile')).body;
     const configured=['eulab_mirror_proof','eulab_app_mirror_profile'].every(name=>profile?.attributes?.some((a:any)=>a.name===name&&a.multivalued&&a.permissions?.view?.length===1&&a.permissions.view[0]==='admin'&&a.permissions?.edit?.length===1&&a.permissions.edit[0]==='admin'));

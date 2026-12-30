@@ -10,7 +10,7 @@ export type StripeMode='test'|'live';
 export interface StripeProductInput {id:string;name:string;active:boolean;metadata:Record<string,string>}
 export interface StripeCheckoutInput {prices:string[];customerEmail?:string;stripeCustomer?:string;reference:string;metadata:Record<string,string>;successUrl:string;cancelUrl:string;idempotencyKey:string}
 /** Abbonamento Stripe ridotto ai campi che servono a Connect (§ 6). */
-export interface StripeSubscriptionView {id:string;customer:string;status:string;cancelAtPeriodEnd:boolean;currentPeriodEnd:number|null;prices:string[];items:{id:string;price:string}[];metadata:Record<string,string>;paused:boolean;lastPayment:{amount:number;currency:string;status:string;paidAt:number|null}|null}
+export interface StripeSubscriptionView {id:string;customer:string;status:string;cancelAtPeriodEnd:boolean;currentPeriodEnd:number|null;prices:string[];items:{id:string;price:string}[];metadata:Record<string,string>;paused:boolean;pendingPrices?:string[];lastPayment:{amount:number;currency:string;status:string;paidAt:number|null}|null}
 export interface StripeEventView {id:string;type:string;object:any}
 export interface StripePriceInput {product:string;currency:string;unitAmount:number;interval:'month'|'year';taxBehavior:'inclusive'|'exclusive';lookupKey:string;metadata:Record<string,string>}
 
@@ -57,7 +57,7 @@ export class StripeGateway {
   // Dal 2025 la fine del periodo sta sulle voci dell'abbonamento.
   const end=items.map(i=>(i as any).current_period_end as number|undefined).filter(Boolean) as number[];
   return {id:s.id,customer:typeof s.customer==='string'?s.customer:s.customer.id,status:s.status,cancelAtPeriodEnd:s.cancel_at_period_end,
-   currentPeriodEnd:end.length?Math.min(...end):((s as any).current_period_end??null),prices:items.map(i=>i.price.id),items:items.map(i=>({id:i.id,price:i.price.id})),metadata:(s.metadata||{}) as Record<string,string>,paused:!!s.pause_collection,
+   currentPeriodEnd:end.length?Math.min(...end):((s as any).current_period_end??null),prices:items.map(i=>i.price.id),items:items.map(i=>({id:i.id,price:i.price.id})),metadata:(s.metadata||{}) as Record<string,string>,paused:!!s.pause_collection,pendingPrices:s.pending_update?.subscription_items?.map(i=>i.price.id)??[],
    lastPayment:inv?{amount:inv.amount_paid,currency:inv.currency,status:inv.status||'',paidAt:inv.status_transitions?.paid_at??null}:null};
  }
  /** Verifica la firma Stripe del webhook (STRIPE_WEBHOOK_SECRET) e restituisce l'evento. */
@@ -101,6 +101,12 @@ export class StripeGateway {
   try{const list=await s.webhookEndpoints.list({limit:100});const w=list.data.find(e=>e.url===webhookUrl);
    webhook=w?{id:w.id,status:w.status,events:w.enabled_events.length,apiVersion:w.api_version??null}:null;}catch(e:any){webhookError=e?.message||'non leggibile';}
   return {account:{id:account.id,name:account.settings?.dashboard?.display_name||account.business_profile?.name||'',chargesEnabled:!!account.charges_enabled,payoutsEnabled:!!account.payouts_enabled,country:account.country||'',currency:account.default_currency||''},webhook,webhookError};
+ }
+ /** Il portale lascia cambiare piano? Senza configurazione indicata vale quella predefinita dell'account. */
+ async portalAllowsPlanChange(){
+  const s=this.stripe(),id=process.env.STRIPE_PORTAL_CONFIGURATION;
+  const configuration=id?await s.billingPortal.configurations.retrieve(id):(await s.billingPortal.configurations.list({is_default:true,limit:1})).data[0];
+  return !configuration||configuration.features.subscription_update.enabled;
  }
  async portal(customer:string,returnUrl:string){
   // Portale di Connect (carta, fatture, disdetta a fine periodo; i cambi di piano passano da Connect), non quello predefinito dell'account.

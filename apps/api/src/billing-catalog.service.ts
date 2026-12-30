@@ -70,7 +70,8 @@ export class BillingCatalogService {
     }
    }
    await this.db.transaction(async tx=>{
-    await tx.query('UPDATE billing_catalogs SET published_hash=$2,published_mode=$3,published_at=now(),publish_error=null WHERE app_id=$1',[appId,cat.hash,mode]);
+    const users=Object.fromEntries(b.plans.filter(p=>p.limits?.users!==undefined).map(p=>[p.key,p.limits!.users]));
+    await tx.query('UPDATE billing_catalogs SET published_hash=$2,published_mode=$3,published_at=now(),publish_error=null,published_user_limits=$4 WHERE app_id=$1',[appId,cat.hash,mode,JSON.stringify(users)]);
     await audit(tx,actor,'billing.publish',appId,{mode,sourceVersion:cat.source_version});
    });
    return {published:true,mode};

@@ -1,3 +1,4 @@
+import {guardSubjectSeats} from './seats.js';
 import {Injectable,BadRequestException,ConflictException,ForbiddenException,NotFoundException,ServiceUnavailableException} from '@nestjs/common';
 import {Database,audit} from './database.js';
 import {required} from './config.js';
@@ -146,11 +147,14 @@ export class IdentitiesService {
    const user=(await this.request(`/users/${encodeURIComponent(subject)}`)).body;
    if(user.serviceAccountClientId||user.username.startsWith('service-account-'))throw new ForbiddenException('Gli account di servizio non sono utenti configurabili');
    await audit(tx,actor,'identity.sso.update.requested',subject,{...b});
+   // La riga locale prima del provider: se riattivare supera i posti di un piano, il provider non va toccato.
+   const checkSeats=await guardSubjectSeats(tx,subject);
+   await tx.query('INSERT INTO identities VALUES($1,$2,$3) ON CONFLICT(subject) DO UPDATE SET display_name=$2,enabled=$3',[subject,b.displayName,b.enabled]);
+   await checkSeats();
    await this.request(`/users/${encodeURIComponent(subject)}`,'PUT',{...user,firstName:b.displayName.split(' ')[0],lastName:b.displayName.split(' ').slice(1).join(' '),email:b.email||undefined,enabled:b.enabled});
    const previousType=(await this.roles(subject)).some(r=>r.name==='eulab-admin')?'admin':'client';
    await this.applyType(subject,b.userType);
    if(!b.enabled||previousType!==b.userType)await this.request(`/users/${encodeURIComponent(subject)}/logout`,'POST');
-   await tx.query('INSERT INTO identities VALUES($1,$2,$3) ON CONFLICT(subject) DO UPDATE SET display_name=$2,enabled=$3',[subject,b.displayName,b.enabled]);
    await audit(tx,actor,'identity.sso.update',subject,{...b});return {subject,...b};
   });
  }
