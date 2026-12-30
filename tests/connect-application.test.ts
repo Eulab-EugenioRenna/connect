@@ -30,7 +30,7 @@ async function fixture(){
  let base='',legacyCalls=0,provisions=0,refreshes=0,revoked=false,required=false,badAccess=false,badSubject=false,uncertain=false,provisionFail=false;
  const codes=new Map<string,{nonce:string;challenge:string}>(),refreshTokens=new Set(['refresh-first']);
  const context={tenant:{id:'workspace-1',name:'Workshop',slug:'workshop'},binding:{installationId:'installation-1',customerId:'customer-1',secret:'installation-secret'},user:{id:'user-1',subject:'subject-1',email:'person@example.test',firstName:'Person',lastName:'Example',role:'owner' as const,permissions:['projects.read']}};
- let mirrorStatus=201,contextStatus=200,accessStatus=200;
+ let mirrorStatus=201,contextStatus=200,accessStatus=200,teamStatus=200;
  let billingOnly=false;
  let malformed=false,known=true,request:any;const received:any[]=[];
  const server=createServer(async(req,res)=>{
@@ -63,6 +63,12 @@ async function fixture(){
    const body=JSON.parse(raw);received.push({mirror:body,headers:req.headers});if(mirrorStatus===0){res.destroy();return;}
    return json(mirrorStatus===201?{installationId:context.binding.installationId,customerId:context.binding.customerId,appId:'workshop',sourceId:'workshop-dev',localTenantId:context.tenant.id,localUserId:body.localUserId,subject:'created-subject',created:true,status:'created',ssoSetupRequired:false,roleIds:body.application.roleIds,applicationAccess:true}:{code:mirrorStatus===400?'mirror_password_rejected':'mirror_test_denied',message:'Safe business error'},mirrorStatus);
   }
+  if(path.startsWith('/v1/team')){
+   received.push({team:req.method+' '+path,body:raw?JSON.parse(raw):undefined,headers:req.headers});
+   if(teamStatus===0){res.destroy();return;}
+   if(teamStatus===502){res.writeHead(502,{'content-type':'text/html'});res.end('<html>Bad gateway</html>');return;}
+   return json(teamStatus===200?{subject:'target'}:{statusCode:teamStatus,message:'Errore simulato'},teamStatus);
+  }
   return json({},404);
  });server.listen(0,'127.0.0.1');await once(server,'listening');base='http://127.0.0.1:'+(server.address() as any).port;
  const memory=new TestStore();let store:ConnectApplicationStore=memory,pool:pg.Pool|undefined,secondPool:pg.Pool|undefined,secondStore:ConnectApplicationStore|undefined;
@@ -76,7 +82,7 @@ async function fixture(){
  const cookies=(directives:CookieDirective[])=>{for(const c of directives)browser.cookies[c.name]=c.value;};
  async function callback(){const start=await a.auth.signIn({email:context.user.email},browser);assert.equal(start.status,'redirect');if(start.status!=='redirect')throw Error();cookies(start.cookies);const u=new URL(start.url),code=randomUUID();codes.set(code,{nonce:u.searchParams.get('nonce')!,challenge:u.searchParams.get('code_challenge')!});return {state:u.searchParams.get('state')!,code};}
  async function session(){const input=await callback(),h=await b.auth.callback(input,browser);cookies(h.cookies);const exchange=await a.auth.exchange(h.handoff,browser);cookies(exchange.cookies);return exchange.session.sessionId;}
- return {codeFor:(url:string)=>{const u=new URL(url),code=randomUUID();codes.set(code,{nonce:u.searchParams.get('nonce')!,challenge:u.searchParams.get('code_challenge')!});return {state:u.searchParams.get('state')!,code};},a,b,config,browser,memory,store,pool,context,received,cookies,callback,session,setBillingOnly:(enabled:boolean)=>{billingOnly=enabled;},get counts(){return {legacyCalls,provisions,refreshes};},set:(v:any)=>{if('contextStatus'in v)contextStatus=v.contextStatus;if('accessStatus'in v)accessStatus=v.accessStatus;if('mirrorStatus'in v)mirrorStatus=v.mirrorStatus;if('malformed'in v)malformed=v.malformed;if('known'in v)known=v.known;if('request'in v)request=v.request;if('revoked'in v)revoked=v.revoked;if('required'in v)required=v.required;if('badAccess'in v)badAccess=v.badAccess;if('badSubject'in v)badSubject=v.badSubject;if('uncertain'in v)uncertain=v.uncertain;if('provisionFail'in v)provisionFail=v.provisionFail;},close:async()=>{await pool?.end();await secondPool?.end();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}};
+ return {codeFor:(url:string)=>{const u=new URL(url),code=randomUUID();codes.set(code,{nonce:u.searchParams.get('nonce')!,challenge:u.searchParams.get('code_challenge')!});return {state:u.searchParams.get('state')!,code};},a,b,config,browser,memory,store,pool,context,received,cookies,callback,session,setBillingOnly:(enabled:boolean)=>{billingOnly=enabled;},get counts(){return {legacyCalls,provisions,refreshes};},set:(v:any)=>{if('contextStatus'in v)contextStatus=v.contextStatus;if('accessStatus'in v)accessStatus=v.accessStatus;if('mirrorStatus'in v)mirrorStatus=v.mirrorStatus;if('teamStatus'in v)teamStatus=v.teamStatus;if('malformed'in v)malformed=v.malformed;if('known'in v)known=v.known;if('request'in v)request=v.request;if('revoked'in v)revoked=v.revoked;if('required'in v)required=v.required;if('badAccess'in v)badAccess=v.badAccess;if('badSubject'in v)badSubject=v.badSubject;if('uncertain'in v)uncertain=v.uncertain;if('provisionFail'in v)provisionFail=v.provisionFail;},close:async()=>{await pool?.end();await secondPool?.end();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}};
 }
 const rejectsCode=(fn:()=>Promise<unknown>,code:string)=>assert.rejects(fn,(e:any)=>e instanceof ConnectApplicationError&&e.code===code);
 
@@ -217,6 +223,41 @@ test('Application team.createUser derives approved context, sends both credentia
   await assert.rejects(()=>f.a.services(session,async()=>{throw Error('Business callback failed');}));
   assert.equal((await f.a.auth.resolve(session)).subject,f.context.user.subject);
   f.set({mirrorStatus:401});await rejectsCode(()=>f.a.team.createUser(session,input),'session_expired');await rejectsCode(()=>f.a.auth.resolve(session),'session_expired');
+ }finally{await f.close();}
+});
+
+test('Application team: mutations use the session installation, never retry and flag uncertain outcomes',async()=>{
+ const f=await fixture();try{
+  const session=await f.session(),role={name:'Cucina',permissions:['projects.read']};
+  const mutations:[string,()=>Promise<unknown>][]=[
+   ['POST /v1/team/roles',()=>f.a.team.createRole(session,role)],
+   ['PUT /v1/team/roles/role-1',()=>f.a.team.updateRole(session,'role-1',role)],
+   ['DELETE /v1/team/roles/role-1',()=>f.a.team.deleteRole(session,'role-1')],
+   ['PUT /v1/team/users/target%2F1/roles',()=>f.a.team.setRoles(session,'target/1',['role-1'])],
+   ['DELETE /v1/team/users/target',()=>f.a.team.revoke(session,'target')],
+   ['POST /v1/team/users/target/restore',()=>f.a.team.restore(session,'target')]
+  ];
+  const calls=()=>f.received.filter((r:any)=>r.team);
+  for(const [route,run] of mutations){
+   f.set({teamStatus:200});await run();
+   const sent=calls().at(-1);assert.equal(sent.team,route);assert.equal(sent.headers['x-installation-id'],'installation-1');assert.equal(sent.headers['x-installation-secret'],'installation-secret');assert.equal(sent.headers.authorization,'Bearer access-first');
+   assert(!JSON.stringify(sent.body??{}).includes('customer'),'il contesto non viaggia nel corpo');
+   for(const [status,code] of [[403,'forbidden'],[409,'conflict'],[500,'team_outcome_uncertain'],[502,'team_outcome_uncertain'],[0,'team_outcome_uncertain']] as const){
+    f.set({teamStatus:status});const before=calls().length;
+    await assert.rejects(run,(e:any)=>e.code===code,route+' '+status);
+    assert.equal(calls().length,before+1,'una sola richiesta: '+route+' '+status);
+    assert.equal((await f.a.auth.resolve(session)).subject,f.context.user.subject);
+   }
+  }
+  // rifiutata prima di partire: nessun esito incerto
+  f.set({accessStatus:503});const before=calls().length;
+  await rejectsCode(()=>f.a.team.revoke(session,'target'),'provider_unavailable');assert.equal(calls().length,before);
+  f.set({accessStatus:200,teamStatus:200});
+  // la richiesta è partita ma la sessione non si salva: l'effetto può esserci stato
+  f.memory.failNextFinalCommit=true;
+  if(!f.pool)await assert.rejects(()=>f.a.team.revoke(session,'target'),(e:any)=>e.code==='team_outcome_uncertain');
+  f.memory.failNextFinalCommit=false;
+  f.set({teamStatus:401});await rejectsCode(()=>f.a.team.revoke(session,'target'),'session_expired');await rejectsCode(()=>f.a.team.overview(session),'session_expired');
  }finally{await f.close();}
 });
 

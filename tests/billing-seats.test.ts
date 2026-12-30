@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 // @ts-ignore JavaScript harness
 import {harness} from './harness.mjs';
 import {defineFunctions} from '../packages/sdk/src/functions.js';
 import {guardSeats} from '../apps/api/src/seats.js';
+import {ConnectApplication,ConnectApplicationError} from '../packages/sdk/src/application.js';
 
 const origin='https://menu.example';
 const functions=[{key:'team.manage',name:'Squadra'},{key:'menu.edit',name:'Modifica menu'}];
@@ -282,5 +283,90 @@ test('Migrazione dal prodotto: la persona oltre il limite resta in richiesta, se
   await c.h.request('/v1/onboarding/practices/'+request.practice_id+'/execute','POST',{});
   assert.equal((await c.h.store.query('SELECT state FROM onboarding_requests WHERE id=$1',[request.id]))[0].state,'completed');
   assert.equal(await c.seats(),3);
+ }finally{await c.h.close();}
+});
+
+/** La facciata dell'SDK contro l'API vera. La sessione è scritta direttamente nello store (l'accesso OIDC ha i suoi test);
+ * contesto, permessi e squadra passano dalle stesse chiamate che fa il prodotto. */
+async function product(c:Awaited<ReturnType<typeof company>>){
+ const records=new Map<string,string>();
+ const app=new ConnectApplication({apiUrl:await c.h.listen(),sourceId:c.src.id,sourceSecret:c.src.secret,appId:'menu-ai',appOrigin:origin,allowLoopbackHttp:true,encryptionKey:'c'.repeat(64),
+  catalog:{schemaVersion:1,appId:'menu-ai',version:1,functions:[{key:'menu.edit',name:'Modifica menu'}]},
+  accounts:{verifyLegacy:async()=>null,provision:async()=>{throw new Error('non usato');},restrict:async()=>true},
+  store:{transaction:async(_key,fn)=>fn({get:async id=>records.get(id)??null,put:async(id,cipher)=>{records.set(id,cipher);},remove:async id=>{records.delete(id);},checkpoint:async()=>{}})}});
+ const open=async(email:string)=>{
+  const found=await app.source.loginContext(email);assert.ok(found.status!=='not_found');
+  const id=randomUUID(),key='session:'+createHash('sha256').update(id).digest('base64url');
+  const tokens={access_token:await c.h.token(found.context.user.subject,[]),refresh_token:'non-usato',expires_in:300,expiresAt:Date.now()+240000};
+  await (app as any).config.store.transaction(key,(tx:any)=>(app as any).put(tx,key,{context:found.context,email,tokens,profile:{localUserId:found.context.user.id,localTenantId:found.context.tenant.id},expiresAt:Date.now()+240000,refreshedAt:0,generation:'g'},240));
+  return id;
+ };
+ const input=(name:string,lastName=name)=>({localUser:{localUserId:'local-'+name,email:name+'@sole.test',firstName:'Persona',lastName,role:'collaborator' as const,permissions:['menu.edit']},roleIds:[c.role.id],initialPassword:'Persona-Password-42!'});
+ return {app,open,input};
+}
+const refused=(status:number,code:string)=>(e:any)=>{assert.equal(e.status,status,e.message);assert.equal(e.code,code,e.message);return true;};
+const closed=(code:string)=>(e:any)=>e instanceof ConnectApplicationError&&e.code===code;
+
+test('Facciata squadra: creazione, ruoli distinti dal replay, revoca a sessione aperta, ripristino, posti, altra app e azienda',async()=>{
+ const c=await company('base',{base:3,pro:4});try{
+  const {app,open,input}=await product(c),owner=await open('titolare@sole.test');
+  const uno=(await app.team.createUser(owner,input('uno'))).subject;
+  await app.team.createUser(owner,input('due'));
+  await assert.rejects(()=>app.team.createUser(owner,input('tre')),refused(409,'seat_limit_reached'));
+
+  // modifica dei ruoli: richiesta esplicita; il replay della creazione non la riscrive
+  const cucina=await app.team.createRole(owner,{name:'Cucina',permissions:['menu.edit']});
+  assert.equal((await app.team.updateRole(owner,cucina.id,{name:'Sala',permissions:['menu.edit']})).name,'Sala');
+  assert.deepEqual((await app.team.setRoles(owner,uno,[cucina.id])).roleIds,[cucina.id]);
+  await assert.rejects(()=>app.team.createUser(owner,input('uno')),refused(409,'mirror_review_required'));
+  await assert.rejects(()=>app.team.createUser(owner,input('uno','Altro')),refused(409,'mirror_profile_conflict'));
+  const view=await app.team.overview(owner);
+  assert.equal(view.appId,'menu-ai');assert.equal(view.customerId,c.customerId);
+  const person=view.users.find(u=>u.subject===uno)!;
+  assert.equal(person.displayName,'Persona uno');assert.deepEqual(person.roles.map(r=>r.id),[cucina.id]);
+
+  // la stessa persona ha anche un'altra app della stessa azienda
+  await c.h.request('/v1/application-connections','POST',{id:'other-app',name:'Altra App',customerId:c.customerId,domain:'https://other.example',integration:'web'});
+  const elsewhere=randomUUID();
+  await c.h.store.query("INSERT INTO roles(id,customer_id,app_id,name) VALUES($1,$2,'other-app','Altrove')",[elsewhere,c.customerId]);
+  await c.h.store.query("INSERT INTO assignments VALUES($1,$2,'other-app',$3)",[uno,c.customerId,elsewhere]);
+
+  const session=await open('uno@sole.test');
+  assert.equal((await app.access.authorize(session,'menu.edit')).allowed,true);
+  await assert.rejects(()=>app.team.revoke(session,c.owner),(e:any)=>e.status===403,'senza team.manage non si modifica la squadra');
+  const revoked=await app.team.revoke(owner,uno);
+  assert.equal(revoked.identityPreserved,true);assert.equal(revoked.otherApplicationsPreserved,true);
+  await assert.rejects(()=>app.access.authorize(session,'menu.edit'),closed('access_denied'));
+  await assert.rejects(()=>app.access.authorize(session,'menu.edit'),closed('session_expired'));
+  assert.equal((await c.h.store.query('SELECT enabled FROM identities WHERE subject=$1',[uno]))[0].enabled,true);
+  assert.ok(c.users.get(uno),'l’identità condivisa resta nel provider');
+  assert.deepEqual((await c.h.store.query('SELECT app_id FROM assignments WHERE subject=$1',[uno])).map((r:any)=>r.app_id),['other-app']);
+  assert.deepEqual((await c.h.store.query('SELECT app_id FROM app_access_revocations WHERE subject=$1',[uno])).map((r:any)=>r.app_id),['menu-ai']);
+
+  // il posto liberato si riusa; il replay della creazione non riattiva chi è revocato
+  const tre=(await app.team.createUser(owner,input('tre'))).subject;
+  await assert.rejects(()=>app.team.createUser(owner,input('uno')),(e:any)=>e.status===409);
+  // la revoca toglie i ruoli: il solo ripristino non basta, e a squadra piena nessuna strada riapre
+  await assert.rejects(()=>app.team.restore(owner,uno),refused(409,'conflict'));
+  await assert.rejects(()=>app.team.setRoles(owner,uno,[cucina.id]),refused(409,'seat_limit_reached'));
+  await c.h.store.query("INSERT INTO assignments VALUES($1,$2,'menu-ai',$3)",[uno,c.customerId,cucina.id]);
+  await assert.rejects(()=>app.team.restore(owner,uno),refused(409,'seat_limit_reached'));
+  await app.team.revoke(owner,tre);
+  assert.equal((await app.team.restore(owner,uno)).restored,true);
+  assert.equal((await app.access.authorize(await open('uno@sole.test'),'menu.edit')).allowed,true);
+  await app.team.revoke(owner,uno);
+  assert.equal((await app.team.setRoles(owner,uno,[cucina.id])).accessRestored,true);
+
+  // un'altra azienda della stessa app non è raggiungibile: né le sue persone né i suoi ruoli
+  const other=(await c.h.request('/v1/customers','POST',{name:'Altra azienda'})).body,foreignRole=randomUUID();
+  await c.h.store.query("INSERT INTO identities VALUES('estraneo','Estraneo',true)");
+  await c.h.store.query("INSERT INTO memberships VALUES('estraneo',$1,true)",[other.id]);
+  await c.h.store.query("INSERT INTO roles(id,customer_id,app_id,name) VALUES($1,$2,'menu-ai','Loro')",[foreignRole,other.id]);
+  await c.h.store.query("INSERT INTO assignments VALUES('estraneo',$1,'menu-ai',$2)",[other.id,foreignRole]);
+  for(const attempt of [()=>app.team.setRoles(owner,'estraneo',[]),()=>app.team.revoke(owner,'estraneo'),()=>app.team.restore(owner,'estraneo'),()=>app.team.setRoles(owner,uno,[foreignRole]),()=>app.team.deleteRole(owner,foreignRole)])
+   await assert.rejects(attempt,(e:any)=>e.status===404,String(attempt));
+  assert.equal((await c.h.store.query("SELECT 1 FROM assignments WHERE subject='estraneo'")).length,1);
+  assert.equal((await c.h.store.query("SELECT 1 FROM app_access_revocations WHERE subject='estraneo'")).length,0);
+  assert.equal((await app.team.deleteRole(owner,cucina.id)).removed,true);
  }finally{await c.h.close();}
 });
