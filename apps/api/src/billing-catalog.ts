@@ -29,4 +29,6 @@ export function billingProblems(b:BillingDeclaration,functions:string[]){
 
 export const billingItems=(b:BillingDeclaration):BillingItem[]=>[...b.plans.map(p=>({...p,kind:'plan' as const})),...b.addons.map(a=>({...a,kind:'addon' as const}))];
 export const lookupKey=(appId:string,code:string,cycle:string)=>`${appId}.${code}.${cycle}`;
-export const productId=(appId:string,code:string)=>`${appId}.${code}`;
+// Stripe accetta solo lettere, cifre, trattini e underscore nell'ID prodotto.
+// Escape iniettivo anche per gli appId con punti, due punti o underscore; i codici non contengono underscore.
+export const productId=(appId:string,code:string)=>`${appId.replace(/[_.:]/g,c=>c==='_'?'_u':c==='.'?'_d':'_c')}__${code}`;

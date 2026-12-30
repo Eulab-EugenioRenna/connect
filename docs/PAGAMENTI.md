@@ -72,7 +72,7 @@ Cosa fa Connect con la dichiarazione:
 
 1. la legge come oggi legge le funzioni e mostra le differenze nell'admin;
 2. in **prova** la pubblica su Stripe da sola; in **produzione** serve l'ok di un amministratore EULAB, perché sono soldi veri;
-3. su Stripe crea o aggiorna un prodotto per piano/addon con id `<appId>.<codice>` e un prezzo per ciclo con `lookup_key` = `<appId>.<codice>.<ciclo>` (es. `menu-ai.pro.year`);
+3. su Stripe crea o aggiorna un prodotto per piano/addon con id `<appId codificato>__<codice>` (es. `menu-ai__pro`; `_`, `.` e `:` nell’ID app diventano `_u`, `_d` e `_c`) e un prezzo per ciclo con `lookup_key` = `<appId>.<codice>.<ciclo>` (es. `menu-ai.pro.year`);
 4. Stripe non permette di cambiare l'importo di un prezzo: un prezzo nuovo diventa un nuovo prezzo Stripe, la `lookup_key` passa a lui, il vecchio viene archiviato. **Chi è già abbonato resta al vecchio prezzo** finché non si decide altrimenti;
 5. aggiorna la configurazione del portale clienti dell'app (piani fra cui si può passare).
 
