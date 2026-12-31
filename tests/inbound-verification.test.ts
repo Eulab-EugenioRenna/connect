@@ -30,7 +30,7 @@ const create=(h:any,s:any,extra:any={})=>h.injectRequest('/v1/inbound-verificati
 const result=(h:any,s:any,code:string)=>h.injectRequest('/v1/inbound-verification/result','POST',{code},server(s));
 let sequence=0;
 const message=(body:string,from='393331234567@c.us',extra:any={})=>({id:`false_${from}_${++sequence}`,type:'chat',fromMe:false,from,to:NUMBER+'@c.us',chatId:from,body,t:Math.floor(Date.now()/1000),...extra});
-const receive=(h:any,session:any,m:any,botCalls:any[]=[])=>recordMessage(h.store,{receive:async(...args:any[])=>{botCalls.push(args);}},session,m,true);
+const receive=(h:any,session:any,m:any,botCalls:any[]=[],lidPhone?:(lid:string)=>Promise<string|null>)=>recordMessage(h.store,{receive:async(...args:any[])=>{botCalls.push(args);}},session,m,true,undefined,lidPhone);
 const archived=(h:any)=>h.store.query('SELECT body FROM messages ORDER BY occurred_at');
 
 /** Un'installazione accesa con il suo numero e un webhook (per controllare che i codici non ne escano). */
@@ -152,7 +152,7 @@ test('Identificativo nascosto (LID): il numero solo se WhatsApp lo allega al mit
   const {s,session}=await ready(h);
   const next=async(m:(code:string)=>any)=>{const code=(await create(h,s)).body.code;await receive(h,session,m(code));return (await result(h,s,code)).body;};
   assert.deepEqual(await next(code=>message(code,'157325323190291@lid')),{status:'number_hidden'});
-  assert.deepEqual(await next(code=>message(code,'157325323190291@lid',{sender:{id:'157325323190291@lid',pushname:'Maria 333 1234567'}})),{status:'number_hidden'});
+  assert.deepEqual(await next(code=>message(code,'157325323190291@lid',{sender:{id:'157325323190291@lid',pushname:'Maria 333 1234567'}})),{status:'number_hidden',name:'Maria 333 1234567'});
   assert.deepEqual(await next(code=>message(code,'157325323190291@lid',{sender:{id:'157325323190291@lid',phoneNumber:'393331234567@c.us'}})),{status:'received',phone:'+393331234567'});
   assert.deepEqual(await next(code=>message(code,'157325323190291@lid',{sender:{id:'157325323190291@lid',phoneNumber:{user:'393331234567',server:'c.us',_serialized:'393331234567@c.us'}}})),{status:'received',phone:'+393331234567'});
   // Numero con suffisso del dispositivo.
@@ -191,5 +191,102 @@ test('SDK del backend: crea il codice e chiede il risultato con le credenziali d
   assert.deepEqual(await connect.inboundVerificationResult(made.code),{status:'pending'});
   await receive(h,session,message(made.code));
   assert.deepEqual(await connect.inboundVerificationResult(made.code),{status:'received',phone:'+393331234567'});
+  const again=await connect.createInboundVerification();
+  await receive(h,session,message(again.code,'157325323190291@lid',{sender:{pushname:'Maria'}}));
+  const hidden=await connect.inboundVerificationResult(again.code);
+  assert.equal(hidden.status==='number_hidden'&&hidden.name,'Maria');
+ }finally{await h.close();}
+});
+
+const LID='157325323190291@lid';
+const named=(code:string,pushname:unknown,from='393331234567@c.us')=>message(code,from,{sender:{id:from,pushname}});
+
+test('Nome del profilo WhatsApp: restituito col numero e col numero nascosto, assente se WhatsApp non lo dà',async()=>{
+ const h=await harness();try{
+  const {s,session}=await ready(h);
+  const next=async(m:(code:string)=>any)=>{const code=(await create(h,s)).body.code;await receive(h,session,m(code));return (await result(h,s,code)).body;};
+  assert.deepEqual(await next(c=>named(c,'Maria Rossi 🌿')),{status:'received',phone:'+393331234567',name:'Maria Rossi 🌿'});
+  assert.deepEqual(await next(c=>named(c,'Maria Rossi',LID)),{status:'number_hidden',name:'Maria Rossi'});
+  // Assente, vuoto o non testuale: il campo non c'è.
+  for(const pushname of [undefined,null,'','  \n ',42,{}]){
+   assert.deepEqual(await next(c=>named(c,pushname)),{status:'received',phone:'+393331234567'},String(pushname));
+   assert.deepEqual(await next(c=>named(c,pushname,LID)),{status:'number_hidden'},String(pushname));
+  }
+  assert.deepEqual(await next(c=>message(c)),{status:'received',phone:'+393331234567'},'senza contatto');
+  // Senza caratteri di controllo e al massimo 200 caratteri, senza spezzare le emoji.
+  assert.equal((await next(c=>named(c,' Anna\u0000\n\tBianchi '))).name,'Anna Bianchi');
+  assert.equal((await next(c=>named(c,'🌿'.repeat(300)))).name,'🌿'.repeat(200));
+  // Vale il nome del primo messaggio.
+  assert.equal((await next(c=>named(c,'Prima'))).name,'Prima');
+  const code=(await create(h,s)).body.code;
+  await receive(h,session,named(code,'Prima'));await receive(h,session,named(code,'Seconda','393999999999@c.us'));
+  assert.equal((await result(h,s,code)).body.name,'Prima');
+ }finally{await h.close();}
+});
+
+test('Il nome è cifrato, letto una volta sola, isolato e mai in archivio, webhook, bot o log',async()=>{
+ const h=await harness();const lines:string[]=[],original={log:console.log,info:console.info,warn:console.warn,error:console.error,debug:console.debug};
+ try{
+  const {s,session}=await ready(h),other=await installation(h,'altra');
+  assert.equal((await settings(h,other,{enabled:true,sessionId:session.id})).status,200);
+  for(const k of Object.keys(original) as (keyof typeof original)[])console[k]=(...a:any[])=>{lines.push(a.map(String).join(' '));};
+  const botCalls:any[]=[];
+  const direct=(await create(h,s)).body.code,hidden=(await create(h,s)).body.code;
+  await receive(h,session,named(direct,'Nomeriservato Uno'),botCalls);
+  await receive(h,session,named(hidden,'Nomeriservato Due',LID),botCalls);
+  const dump=async()=>JSON.stringify([await h.store.query('SELECT * FROM inbound_verifications'),await h.store.query('SELECT * FROM audit')]);
+  assert.equal((await dump()).includes('Nomeriservato'),false,'cifrato');
+  for(const code of [direct,hidden])assert.deepEqual((await result(h,other,code)).body,{status:'expired'},'un’altra installazione non lo legge');
+  assert.equal((await result(h,s,direct)).body.name,'Nomeriservato Uno');
+  assert.deepEqual((await result(h,s,direct)).body,{status:'expired'});
+  assert.equal((await result(h,s,hidden)).body.name,'Nomeriservato Due');
+  assert.deepEqual((await result(h,s,hidden)).body,{status:'number_hidden'},'il nome una volta sola');
+  assert.equal((await h.store.query('SELECT count(*)::int AS n FROM inbound_verifications WHERE name_cipher IS NOT NULL OR phone_cipher IS NOT NULL'))[0].n,0);
+  assert.equal((await h.store.query("SELECT count(*)::int AS n FROM audit WHERE action='inbound_verification.delivered'"))[0].n,2);
+  assert.equal((await dump()).includes('Nomeriservato'),false);
+  assert.equal((await archived(h)).length,0);assert.equal(botCalls.length,0);
+  for(const table of ['events','deliveries'])assert.equal((await h.store.query(`SELECT count(*)::int AS n FROM ${table}`))[0].n,0,table);
+  assert.equal(lines.join('\n').includes('Nomeriservato'),false,'log');
+ }finally{Object.assign(console,original);await h.close();}
+});
+
+test('Il nome non letto si cancella alla scadenza e allo spegnimento, come il numero',async()=>{
+ const h=await harness();try{
+  const {s,session}=await ready(h);
+  const left=async()=>(await h.store.query('SELECT count(*)::int AS n FROM inbound_verifications WHERE name_cipher IS NOT NULL OR phone_cipher IS NOT NULL'))[0].n;
+  const fill=async()=>{const codes=[(await create(h,s)).body.code,(await create(h,s)).body.code];await receive(h,session,named(codes[0],'Maria'));await receive(h,session,named(codes[1],'Maria',LID));assert.equal(await left(),2);return codes;};
+  const late=await fill();
+  await h.store.query("UPDATE inbound_verifications SET expires_at=now()-interval '1 second'");
+  for(const code of late)assert.deepEqual((await result(h,s,code)).body,{status:'expired'});
+  assert.equal(await left(),0);
+  const off=await fill();
+  await settings(h,s,{enabled:false});assert.equal(await left(),0);
+  await settings(h,s,{enabled:true});
+  for(const code of off)assert.deepEqual((await result(h,s,code)).body,{status:'expired'});
+ }finally{await h.close();}
+});
+
+test('Mittente @lid senza numero nel contatto: si chiede a WhatsApp Web la corrispondenza, solo per un codice vero',async()=>{
+ const h=await harness();try{
+  const {s,session}=await ready(h),asked:string[]=[];
+  const next=async(answer:()=>Promise<any>,from=LID,extra:any={})=>{
+   const code=(await create(h,s)).body.code;
+   await receive(h,session,message(code,from,extra),[],async lid=>{asked.push(lid);return answer();});
+   return (await result(h,s,code)).body;
+  };
+  assert.deepEqual(await next(async()=>'393331234567@c.us'),{status:'received',phone:'+393331234567'});
+  assert.deepEqual(asked,[LID]);
+  // Il contatto serializzato dal gateway ripete il LID in `id` e `phoneNumber` quando non conosce il numero.
+  assert.deepEqual(await next(async()=>'393331234567@c.us',LID,{sender:{id:LID,phoneNumber:LID,pushname:'Maria'}}),{status:'received',phone:'+393331234567',name:'Maria'});
+  for(const answer of [null,LID,'157325323190291','ERRORE',undefined])assert.deepEqual(await next(async()=>answer),{status:'number_hidden'},String(answer));
+  assert.deepEqual(await next(async()=>{throw new Error('pagina chiusa '+LID);}),{status:'number_hidden'});
+  asked.length=0;
+  // Numero già noto: nessuna richiesta.
+  await next(async()=>null,'393331234567@c.us');
+  await next(async()=>null,LID,{sender:{phoneNumber:'393331234567@c.us'}});
+  // Codice sconosciuto, già usato o messaggio senza codice: nessuna richiesta.
+  await receive(h,session,message('EULAB-ZZZZZZZZ',LID),[],async lid=>{asked.push(lid);return null;});
+  await receive(h,session,message('Buongiorno',LID),[],async lid=>{asked.push(lid);return null;});
+  assert.deepEqual(asked,[]);
  }finally{await h.close();}
 });

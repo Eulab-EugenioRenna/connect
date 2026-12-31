@@ -42,7 +42,7 @@ async function record(session:any,m:any,emit:boolean){
    // WhatsApp may no longer make media available: the reason is logged (no numbers, IDs or links).
    console.warn(JSON.stringify({component:'media',level:'warn',message:'media_unavailable',kind:String(m.type||''),live:emit,reason:providerReason(error)}));
  }}
- await recordMessage(db,bots,session,m,emit,media);
+ await recordMessage(db,bots,session,m,emit,media,clients.get(session.id)?.lidPhone);
 }
 async function start(id:string){
  if(clients.has(id)||starting.has(id)||stopping)return;starting.add(id);

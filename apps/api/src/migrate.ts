@@ -132,6 +132,10 @@ try {
       await db.query(await readFile('infra/postgres/031-posti-piano.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('031')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='032'")).rowCount) {
+      await db.query(await readFile('infra/postgres/032-verifica-in-entrata-nome.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('032')");
+    }
   });
-  console.log('Migrazioni verificate (ultima: 031)');
+  console.log('Migrazioni verificate (ultima: 032)');
 } finally { await database.onModuleDestroy(); }
