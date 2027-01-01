@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 // @ts-ignore JavaScript harness
 import {automationFixture} from './automation-fixture.mjs';
-import {createConnectionSchema} from '../apps/api/src/n8n/connection.service.js';
-import {authorName,createConnectionBody,phone} from '../apps/web/src/n8n-connection-data.js';
+import {createConnectionSchema,DEFAULT_N8N_SCOPES} from '../apps/api/src/n8n/connection.service.js';
+import {authorName,canRead,createConnectionBody,phone} from '../apps/web/src/n8n-connection-data.js';
 
 const ids=['00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002'] as const;
 
@@ -15,6 +15,15 @@ test('pagina n8n: il corpo di «Crea connessione» supera lo schema, senza conse
  assert.equal(createConnectionSchema.safeParse(createConnectionBody(...ids,'30',false)).success,false);
  const {consent,...without}=createConnectionBody(...ids,'30',true);
  assert.equal(createConnectionSchema.safeParse(without).success,false);
+});
+
+test('pagina n8n: la lettura delle conversazioni è spenta di default e vuole il suo consenso',()=>{
+ assert.deepEqual(createConnectionSchema.parse(createConnectionBody(...ids,'30',true)).scopes,[...DEFAULT_N8N_SCOPES].sort());
+ assert.deepEqual(createConnectionSchema.parse(createConnectionBody(...ids,'30',true,{wanted:false,consent:true})).scopes,[...DEFAULT_N8N_SCOPES].sort());
+ assert.equal(createConnectionSchema.safeParse(createConnectionBody(...ids,'30',true,{wanted:true,consent:false})).success,false);
+ const read=createConnectionSchema.parse(createConnectionBody(...ids,'30',true,{wanted:true,consent:true}));
+ assert.deepEqual(read.scopes,[...DEFAULT_N8N_SCOPES,'n8n.read'].sort());
+ assert.equal(canRead({scopes:read.scopes} as any),true);assert.equal(canRead({scopes:[...DEFAULT_N8N_SCOPES]} as any),false);
 });
 
 test('pagina n8n: creazione contro il backend, consenso in audit, tabella con numero e autore veri',async()=>{

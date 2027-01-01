@@ -7,7 +7,7 @@ import {AutomationService} from '../automation.service.js';
 import {equalSecret,hash,secret} from '../security.js';
 import {uuid} from '../validation.js';
 
-/** Ambiti di una Connessione n8n. `n8n.read` si può creare ma resta inattivo finché non lo accende `N8N_READ_ENABLED=true`. */
+/** Ambiti di una Connessione n8n. `n8n.read` non è fra i predefiniti, vuole un consenso proprio e risponde solo con `N8N_READ_ENABLED=true`. */
 export const N8N_SCOPES=['n8n.events','n8n.send','n8n.verify','n8n.read'] as const;
 export type N8nScope=typeof N8N_SCOPES[number];
 export const DEFAULT_N8N_SCOPES:N8nScope[]=['n8n.events','n8n.send','n8n.verify'];
@@ -26,10 +26,12 @@ export const createConnectionSchema=z.object({
  installationId:uuid,archiveId:uuid,
  // Messaggi e numeri escono verso un server terzo (specifica §8.6): senza consenso esplicito la connessione non nasce.
  consent:z.literal(true),
+ // La lettura delle conversazioni già archiviate è un consenso a parte (EUL-2931).
+ readConsent:z.literal(true).optional(),
  scopes:z.array(z.enum(N8N_SCOPES)).min(1).max(N8N_SCOPES.length).default(DEFAULT_N8N_SCOPES).transform(v=>[...new Set(v)].sort()),
  label:z.string().trim().max(120).default(''),
  expiresInDays:z.number().int().min(1).max(MAX_EXPIRY_DAYS).default(DEFAULT_EXPIRY_DAYS)
-}).strict();
+}).strict().refine(v=>!v.scopes.includes('n8n.read')||v.readConsent,{path:['readConsent'],message:'Serve il consenso alla lettura delle conversazioni'});
 export const rotateConnectionSchema=z.object({expiresInDays:z.number().int().min(1).max(MAX_EXPIRY_DAYS).default(DEFAULT_EXPIRY_DAYS)}).strict();
 
 export interface N8nConnectionView {id:string;installationId:string;appId:string;archiveId:string;number:string;actor:string;label:string;scopes:N8nScope[];revision:number;status:'active'|'expired'|'revoked';expiresAt:string;revokedAt:string|null;rotatedAt:string|null;lastUsedAt:string|null;createdAt:string}
@@ -81,7 +83,7 @@ export class N8nConnectionService {
   await this.requireRights(draft,[...new Set(input.scopes.flatMap(s=>N8N_SCOPE_FUNCTIONS[s]))]);
   return this.db.transaction(async tx=>{
    await tx.query('INSERT INTO n8n_connections(id,installation_id,app_id,archive_id,actor,label,scopes,secret_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[draft.id,draft.installation_id,draft.app_id,draft.archive_id,actor,input.label,JSON.stringify(input.scopes),hash(value),expiresAt]);
-   await audit(tx,actor,'n8n.connection.create',draft.id,{installationId:draft.installation_id,archiveId:draft.archive_id,scopes:input.scopes,consent:input.consent,expiresAt:expiresAt.toISOString()});
+   await audit(tx,actor,'n8n.connection.create',draft.id,{installationId:draft.installation_id,archiveId:draft.archive_id,scopes:input.scopes,consent:input.consent,...(input.scopes.includes('n8n.read')?{readConsent:true}:{}),expiresAt:expiresAt.toISOString()});
    const row=(await tx.query(SELECT+' WHERE c.id=$1',[draft.id])).rows[0];return {connection:connectionView(row),secret:value};
   });
  }

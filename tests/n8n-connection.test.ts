@@ -50,10 +50,10 @@ test('n8n: migrazione additiva e rieseguibile, creazione con segreto mostrato un
  assert.equal((await h.create({},await h.adminHeaders('operator'))).status,403);
  assert.equal((await h.create({installationId:h.otherInstallation})).status,404);
  // n8n.read: lo si può creare solo se l'autore ha davvero whatsapp.read.
- assert.equal((await h.create({scopes:['n8n.read']})).status,403);
+ assert.equal((await h.create({scopes:['n8n.read'],readConsent:true})).status,403);
  await h.q("INSERT INTO permissions(app_id,key,name,feature_key) VALUES('synthetic-automation','whatsapp.read','whatsapp.read','whatsapp')");
  await h.q("INSERT INTO role_permissions VALUES($1,'synthetic-automation','whatsapp.read')",[h.role]);
- const read=await h.create({scopes:['n8n.read']});assert.equal(read.status,201);assert.deepEqual(read.body.connection.scopes,['n8n.read']);
+ const read=await h.create({scopes:['n8n.read'],readConsent:true});assert.equal(read.status,201);assert.deepEqual(read.body.connection.scopes,['n8n.read']);
  }finally{await h.close();}
 });
 
