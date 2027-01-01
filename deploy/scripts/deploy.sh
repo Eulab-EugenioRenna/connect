@@ -3,7 +3,7 @@
 # Usato a mano al primo giro e poi dal workflow GitHub "deploy" sul runner self-hosted.
 # Uso: deploy/scripts/deploy.sh <tag-immagine>   (tag = commit)
 # Ritorno indietro: rilanciare con il tag precedente (/srv/connect/previous-tag); se le
-# migrazioni hanno cambiato dati, ripristinare il backup fatto prima del deploy.
+# migrazioni hanno cambiato dati, ripristinare l'ultimo backup giornaliero (backup.sh).
 set -eu
 
 TAG="${1:?Specificare il tag immagine (commit)}"
@@ -35,8 +35,16 @@ dc config --quiet
 echo "== 2/5 Immagini $TAG"
 if [ "${CONNECT_SKIP_PULL:-0}" = 1 ]; then echo "Download saltato (CONNECT_SKIP_PULL=1, solo per prove)"; else dc pull; fi
 
-echo "== 3/5 Backup prima delle migrazioni"
-"$HERE/backup.sh" "pre-$TAG"
+echo "== 3/5 Ultimo backup giornaliero"
+# Il dump non si fa più qui: lo fa ogni notte il timer connect-backup sul server (deploy/systemd).
+# Qui si tiene solo aggiornata la copia dello script usata dal timer e si dice quanto è vecchio l'ultimo dump.
+mkdir -p "$STATE_DIR/deploy/scripts"
+cp "$COMPOSE_FILE" "$STATE_DIR/deploy/compose.production.yml"
+cp "$HERE/backup.sh" "$STATE_DIR/deploy/scripts/backup.sh.new"
+chmod 755 "$STATE_DIR/deploy/scripts/backup.sh.new"
+mv "$STATE_DIR/deploy/scripts/backup.sh.new" "$STATE_DIR/deploy/scripts/backup.sh"
+recent="$(find "${CONNECT_BACKUP_DIR:-$STATE_DIR/backups}" -name 'connect-*.dump' -mmin -1560 2>/dev/null | sort | tail -n 1)"
+if [ -n "$recent" ]; then echo "Ultimo dump: $(basename "$recent")"; else echo "ATTENZIONE: nessun dump nelle ultime 26 ore, controllare connect-backup.timer" >&2; fi
 
 echo "== 4/5 Avvio: migrazioni, Keycloak, bootstrap SSO, API, runner, web"
 dc up -d --remove-orphans

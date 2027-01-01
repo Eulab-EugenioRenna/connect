@@ -2,7 +2,8 @@
 # Backup coerente di Connect in produzione: database (schema Connect e Keycloak, pg_dump -Fc)
 # e profili WhatsApp del runner. La chiave DATA_ENCRYPTION_KEY sta in .env.production:
 # va conservata a parte, senza di lei i dati cifrati del dump non si leggono.
-# Esce con errore se un passo fallisce o se il dump non è leggibile: il deploy deve fermarsi.
+# Esce con errore se un passo fallisce o se il dump non è leggibile.
+# Lo avvia ogni notte alle 03:30 (ora italiana) il timer connect-backup, vedi deploy/systemd; si può lanciare anche a mano.
 # Uso: deploy/scripts/backup.sh [etichetta]
 set -eu
 
@@ -37,7 +38,7 @@ dc exec -T postgres pg_restore --list < "$DB_FILE" > /dev/null
 if dc ps --status running --services | grep -qx runner; then
   echo "Archivio dei profili WhatsApp in $WA_FILE"
   # Il runner è acceso e Chrome scrive nei profili: tar esce con 1 ("file changed as we read it")
-  # ma l'archivio è completo. Solo da 2 in su è un errore vero e il deploy deve fermarsi.
+  # ma l'archivio è completo. Solo da 2 in su è un errore vero e il backup si ferma.
   rc=0
   dc exec -T runner tar -C / -czf - profiles > "$WA_FILE.part" || rc=$?
   [ "$rc" -le 1 ] || { echo "Archivio dei profili WhatsApp fallito (tar $rc)" >&2; exit 1; }
@@ -47,8 +48,8 @@ fi
 
 chmod 600 "$BACKUP_DIR"/connect-"$STAMP"-*
 
-# Rotazione: restano gli ultimi CONNECT_BACKUP_KEEP backup (default 3), prima si accumulavano (19 GB al 20/12/2026).
-KEEP="${CONNECT_BACKUP_KEEP:-3}"
+# Rotazione: restano gli ultimi CONNECT_BACKUP_KEEP backup (default 2).
+KEEP="${CONNECT_BACKUP_KEEP:-2}"
 ls -1t "$BACKUP_DIR"/connect-*.dump 2>/dev/null | tail -n +"$((KEEP + 1))" | while read -r old; do
   rm -f "$old" "${old%.dump}-profiles.tar.gz"; echo "Backup vecchio rimosso: $(basename "$old")"
 done

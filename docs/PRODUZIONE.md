@@ -18,7 +18,8 @@ La console di amministrazione di Keycloak (`/sso/admin/`) non è pubblica: Conne
 
 - `deploy/compose.production.yml`: solo immagini `ghcr.io/eulab-eugeniorenna/connect-{api,bootstrap,migrate,runner,web,keycloak}:<commit>`. Realm, tema e `config.js` sono dentro le immagini.
 - `/srv/connect/.env.production` (600) si crea sul server con `deploy/scripts/init-env.sh <ip> <cidr-ingresso[,cidr...]> <email-admin>`: i segreti nascono lì e non vengono stampati. Conservare a parte `DATA_ENCRYPTION_KEY`.
-- `deploy/scripts/deploy.sh <commit>`: controlli sul file ambiente, pull, backup (`backup.sh`: dump del database con lo schema Keycloak e profili WhatsApp), avvio, controllo di salute interno su `/admin/`, `/v1/health` e discovery OIDC.
+- `deploy/scripts/deploy.sh <commit>`: controlli sul file ambiente, pull, controllo dell'età dell'ultimo backup (avvisa se supera le 26 ore, non ne fa uno), avvio, controllo di salute interno su `/admin/`, `/v1/health` e discovery OIDC.
+- Backup: ogni notte alle 03:30 ora italiana il timer `connect-backup` del server lancia `/srv/connect/deploy/scripts/backup.sh` (dump del database con lo schema Keycloak e profili WhatsApp) e tiene gli ultimi 2. Installazione, una volta: copiare `deploy/systemd/*` in `/etc/systemd/system/`, poi `systemctl daemon-reload && systemctl enable --now connect-backup.timer`. Prima di una migrazione che cambia dati: `systemctl start connect-backup.service`.
 - `.github/workflows/deploy.yml`: su `main` costruisce le immagini; il job `production` gira sul runner self-hosted `connect-production` dopo l'approvazione nell'environment `production`, ed è spento finché `CONNECT_DEPLOY_ENABLED` non vale `true`. Ritorno indietro: `workflow_dispatch` con il tag precedente (`/srv/connect/previous-tag`).
 
 Le sezioni che seguono descrivono la preparazione storica dal pacchetto sorgente: il percorso corrente è quello sopra.
