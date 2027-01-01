@@ -14,6 +14,7 @@ import { parse, uuid, key, name, origin, catalogSchema } from './validation.js';
 import {CatalogService} from './catalog.service.js';
 import { hash, secret, seal } from './security.js';
 import {dropGrants} from './open-registration/grants.js';
+import {guardSeats,guardSubjectSeats} from './seats.js';
 @Controller('v1') @ApiTags('Amministrazione') @ApiBearerAuth() @Admin()
 export class AdminController {
  constructor(private readonly db: Database,private readonly catalogs:CatalogService,@Optional() private readonly sessions?:SessionsService) {}
@@ -118,14 +119,18 @@ if(!(await purgeInstallationWhatsApp(tx,id))){await audit(tx,req.principal.subje
  }
  @Put('identities') @ApiInput(adminIdentitySchema) async identity(@Body() body:unknown,@Req() req:RequestContext) {
    const b=parse(adminIdentitySchema,body);
-   return this.db.transaction(async db=>{await db.query('INSERT INTO identities VALUES($1,$2,$3) ON CONFLICT(subject) DO UPDATE SET display_name=$2,enabled=$3',[b.subject,b.displayName,b.enabled]);await audit(db,req.principal.subject!,'identity.update',b.subject,b);return {saved:true};});
+   return this.db.transaction(async db=>{const checkSeats=await guardSubjectSeats(db,b.subject);await db.query('INSERT INTO identities VALUES($1,$2,$3) ON CONFLICT(subject) DO UPDATE SET display_name=$2,enabled=$3',[b.subject,b.displayName,b.enabled]);await checkSeats();await audit(db,req.principal.subject!,'identity.update',b.subject,b);return {saved:true};});
  }
  @Put('memberships') @ApiInput(adminMembershipSchema) async membership(@Body() body:unknown,@Req() req:RequestContext) {
    const b=parse(adminMembershipSchema,body);
    return this.db.transaction(async db=>{
+     // App toccate: quelle dei ruoli nuovi e quelle che la persona ha già (riabilitare l'appartenenza le riapre).
+     const apps=(await db.query('SELECT app_id FROM roles WHERE customer_id=$1 AND id::text=ANY($2::text[]) UNION SELECT app_id FROM assignments WHERE customer_id=$1 AND subject=$3',[b.customerId,b.roleIds,b.subject])).rows.map(r=>r.app_id);
+     const checkSeats=await guardSeats(db,b.customerId,apps);
      await db.query('INSERT INTO memberships VALUES($1,$2,$3) ON CONFLICT(subject,customer_id) DO UPDATE SET enabled=$3',[b.subject,b.customerId,b.enabled]);
      await db.query('DELETE FROM assignments WHERE subject=$1 AND customer_id=$2',[b.subject,b.customerId]);
      for(const role of b.roleIds){const r=(await db.query('SELECT * FROM roles WHERE id=$1 AND customer_id=$2',[role,b.customerId])).rows[0];if(!r)throw new BadRequestException('Ruolo estraneo al cliente');await db.query('INSERT INTO assignments VALUES($1,$2,$3,$4)',[b.subject,b.customerId,r.app_id,role]);}
+     await checkSeats();
      await audit(db,req.principal.subject!,'membership.update',b.subject,b);return {saved:true};
    });
  }

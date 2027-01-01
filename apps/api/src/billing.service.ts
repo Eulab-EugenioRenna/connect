@@ -8,6 +8,7 @@ import {OnboardingService} from './onboarding.service.js';
 import {IdentitiesService} from './identities.service.js';
 import {MailService} from './mail.service.js';
 import {billingCode,billingCycles} from './billing-catalog.js';
+import {lockSeats,planUsers,seatHolders} from './seats.js';
 
 /**
  * Gateway pagamenti (docs/PAGAMENTI.md § 4-7). Il prodotto chiede un pagamento, Stripe incassa e avvisa Connect,
@@ -27,11 +28,11 @@ export const webhookEndpointSchema=z.object({url:url}).strict();
 
 /** JSON con chiavi ordinate: jsonb di PostgreSQL non conserva l'ordine delle chiavi. */
 const canonical=(v:unknown)=>JSON.stringify(v??null,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.entries(x).sort(([a],[b])=>a<b?-1:1)):x);
-const ACCESS=new Set(['trialing','active','past_due']);
+const ACCESS=new Set(['trialing','active']);
 const fail=(status:number,code:string,message:string)=>new HttpException({statusCode:status,code,message},status);
 
 type Source={id:string;appId:string;origins:string[]};
-type Sub={id:string;app_id:string;source_id:string;checkout_id:string|null;customer_id:string|null;local_tenant_id:string|null;installation_id:string|null;stripe_customer_id:string|null;stripe_subscription_id:string;status:string;access:boolean;plan:string|null;cycle:string|null;addons:string[];current_period_end:Date|null;cancel_at_period_end:boolean;pause:{since:string;remainingDays:number}|null;last_payment:any;version:number;activation_state:string;activation_error:string|null};
+type Sub={id:string;app_id:string;source_id:string;checkout_id:string|null;customer_id:string|null;local_tenant_id:string|null;installation_id:string|null;stripe_customer_id:string|null;stripe_subscription_id:string;status:string;access:boolean;plan:string|null;cycle:string|null;addons:string[];current_period_end:Date|null;cancel_at_period_end:boolean;pause:{since:string;remainingDays:number}|null;last_payment:any;version:number;activation_state:string;activation_error:string|null;pending_plan:string|null};
 
 @Injectable()
 export class BillingService {
@@ -87,17 +88,24 @@ export class BillingService {
   }else{
    customerId=await this.tenant(source,b.localTenantId);
    const [live]=await this.db.query('SELECT access,status,stripe_customer_id FROM billing_subscriptions WHERE customer_id=$1 AND app_id=$2 ORDER BY updated_at DESC LIMIT 1',[customerId,source.appId]);
+   if(live?.status==='past_due')throw fail(409,'already_subscribed','Rinnovo non pagato: saldalo dal portale pagamenti');
    if(live?.access)throw fail(409,'already_subscribed','Abbonamento già attivo: usa change');
    // In pausa c'è già un abbonamento con i giorni da parte: si riprende (§ 4.6), non se ne apre un secondo.
    if(live?.status==='paused')throw fail(409,'subscription_paused','Abbonamento in pausa: usa resume');
    stripeCustomer=live?.stripe_customer_id||undefined;
   }
   const id=seen?.id||'co_'+randomBytes(12).toString('hex');
-  if(!seen)await this.db.query(`INSERT INTO billing_checkouts(id,source_id,app_id,activation_request_id,customer_id,local_tenant_id,plan,cycle,addons,idempotency_key,request_hash)
-   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[id,source.id,source.appId,activation,customerId,'localTenantId' in b?b.localTenantId:null,b.plan,b.cycle,JSON.stringify(b.addons),key,digest]);
+  // Azienda già esistente: la squadra deve stare nel piano, e finché la sessione è aperta non può superarlo (§ 3.1).
+  await this.db.transaction(async tx=>{
+   if(customerId)await this.assertTeamFits(tx,customerId,source.appId,b.plan);
+   if(!seen)await tx.query(`INSERT INTO billing_checkouts(id,source_id,app_id,activation_request_id,customer_id,local_tenant_id,plan,cycle,addons,idempotency_key,request_hash,expires_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+interval '24 hours')`,[id,source.id,source.appId,activation,customerId,'localTenantId' in b?b.localTenantId:null,b.plan,b.cycle,JSON.stringify(b.addons),key,digest]);
+   else await tx.query("UPDATE billing_checkouts SET state='open',expires_at=now()+interval '24 hours' WHERE id=$1",[id]);
+  });
   const meta={checkout_id:id,app_id:source.appId,source_id:source.id};
   const session=await this.stripe.createCheckout({prices,customerEmail:email,stripeCustomer,reference:id,metadata:meta,
-   successUrl:b.successUrl.replace('{CHECKOUT_ID}',id),cancelUrl:b.cancelUrl,idempotencyKey:'checkout:'+id});
+   successUrl:b.successUrl.replace('{CHECKOUT_ID}',id),cancelUrl:b.cancelUrl,idempotencyKey:'checkout:'+id})
+   .catch(async error=>{await this.db.query("UPDATE billing_checkouts SET state='expired' WHERE id=$1 AND stripe_session_id IS NULL",[id]);throw error;});
   const expiresAt=new Date(session.expiresAt*1000);
   await this.db.query('UPDATE billing_checkouts SET stripe_session_id=$2,url=$3,expires_at=$4 WHERE id=$1',[id,session.id,session.url,expiresAt]);
   return {checkoutId:id,url:session.url,expiresAt};
@@ -151,14 +159,43 @@ export class BillingService {
   const keep=new Set(wanted.filter(w=>remote.prices.includes(w)));
   const remove=remote.items.filter(i=>!keep.has(i.price)).map(i=>i.id),add=wanted.filter(w=>!keep.has(w));
   let actionUrl:string|null=null;
+  const release=()=>this.db.query('UPDATE billing_requests SET hold_plan=null WHERE source_id=$1 AND idempotency_key=$2',[source.id,key]);
   if(remove.length||add.length){
+   // Squadra oltre la capienza del piano richiesto: si rifiuta qui, prima di toccare Stripe (§ 3.1).
+   if(sub.customer_id&&b.plan!==await this.planOf(source.appId,remote.prices))await this.db.transaction(async tx=>{
+    if(await this.assertTeamFits(tx,sub.customer_id!,source.appId,b.plan))await tx.query('UPDATE billing_requests SET customer_id=$3,app_id=$4,hold_plan=$5,held_at=now() WHERE source_id=$1 AND idempotency_key=$2',[source.id,key,sub.customer_id,source.appId,b.plan]);
+   });
    // Mensile e annuale non convivono nello stesso abbonamento Stripe: si cambiano tutte le voci insieme.
-   const r=await this.stripe.changeSubscription(sub.stripe_subscription_id,remove,add,'change:'+source.id+':'+key);actionUrl=r.actionUrl;
+   try{const r=await this.stripe.changeSubscription(sub.stripe_subscription_id,remove,add,'change:'+source.id+':'+key);actionUrl=r.actionUrl;}
+   catch(error){
+    // Esito da rileggere: la prenotazione si scioglie solo quando lo stato di Stripe è stato riallineato.
+    await this.sync(sub.stripe_subscription_id,'plan_changed').then(release,()=>undefined);
+    throw error;
+   }
   }
   const after=await this.sync(sub.stripe_subscription_id,'plan_changed');
+  await release();
   const response={...this.view(after||sub),...(actionUrl?{actionUrl}:{})};
   await this.db.query('UPDATE billing_requests SET response=$3 WHERE source_id=$1 AND idempotency_key=$2',[source.id,key,JSON.stringify(response)]);
   return response;
+ }
+
+ /** Il piano richiesto contiene la squadra attiva? Se ha un limite resta il lucchetto fino al commit e torna true. */
+ private async assertTeamFits(tx:any,customerId:string,appId:string,plan:string){
+  await lockSeats(tx,customerId,appId);
+  const limit=await planUsers(tx,appId,plan);if(limit===null)return false;
+  const users=(await seatHolders(tx,customerId,appId)).size;
+  if(users>limit)throw new HttpException({statusCode:409,code:'team_exceeds_plan',limit,users,message:`La squadra ha ${users} utenti e il piano scelto ne comprende ${limit}: riduci prima la squadra`},409);
+  return true;
+ }
+
+ /** Piano corrispondente a un elenco di prezzi Stripe; fra più piani, quello con meno posti. */
+ private async planOf(appId:string,prices:string[]):Promise<string|null>{
+  if(!prices.length)return null;
+  const rows=await this.db.query(`SELECT p.code FROM billing_prices p JOIN billing_items i ON i.app_id=p.app_id AND i.code=p.code
+   LEFT JOIN billing_catalogs c ON c.app_id=p.app_id WHERE p.app_id=$1 AND i.kind='plan' AND p.stripe_price_id=ANY($2::text[])
+   ORDER BY (c.published_user_limits->>p.code)::int NULLS LAST LIMIT 1`,[appId,prices]);
+  return rows[0]?.code??null;
  }
 
  /**
@@ -208,6 +245,9 @@ export class BillingService {
   const customerId=await this.tenant(source,b.localTenantId);
   const [s]=await this.db.query<Sub>('SELECT stripe_customer_id FROM billing_subscriptions WHERE customer_id=$1 AND app_id=$2 AND stripe_customer_id IS NOT NULL ORDER BY updated_at DESC LIMIT 1',[customerId,source.appId]);
   if(!s)throw fail(404,'no_subscription','Nessun abbonamento');
+  // Con posti limitati i cambi di piano devono passare da change: un portale che li permette non si apre (§ 3.1).
+  const [limited]=await this.db.query("SELECT 1 FROM billing_catalogs WHERE app_id=$1 AND published_user_limits<>'{}'::jsonb",[source.appId]);
+  if(limited&&await this.stripe.portalAllowsPlanChange())throw fail(503,'portal_plan_change_enabled','Portale pagamenti non disponibile: nella configurazione Stripe è attivo il cambio piano');
   return {url:await this.stripe.portal(s.stripe_customer_id!,b.returnUrl)};
  }
 
@@ -275,6 +315,8 @@ export class BillingService {
    let localTenant=checkout.local_tenant_id;
    await this.db.query(`INSERT INTO billing_subscriptions(id,app_id,source_id,checkout_id,customer_id,local_tenant_id,stripe_customer_id,stripe_subscription_id,status,activation_state)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,'incomplete',$9) ON CONFLICT(stripe_subscription_id) DO NOTHING`,[randomUUID(),appId,checkout.source_id,checkout.id,checkout.customer_id,localTenant,remote.customer,id,activation]);
+   // Il limite del piano comprato vale da subito, prima che la sessione di pagamento risulti chiusa.
+   await this.db.query('UPDATE billing_subscriptions SET plan=$2 WHERE stripe_subscription_id=$1 AND version=0',[id,state.plan]);
    await this.db.query("UPDATE billing_checkouts SET state='completed' WHERE id=$1",[checkout.id]);
    [row]=await this.db.query<Sub>('SELECT * FROM billing_subscriptions WHERE stripe_subscription_id=$1',[id]);
   }
@@ -283,11 +325,16 @@ export class BillingService {
   if(!row.customer_id&&state.access&&checkout?.activation_request_id){row=await this.activate(row,checkout.activation_request_id,state.functions);activated=!!row.customer_id;}
   const changed=activated||row.status!==state.status||row.access!==state.access||row.plan!==state.plan||row.cycle!==state.cycle||JSON.stringify(row.addons)!==JSON.stringify(state.addons)
    ||String(row.current_period_end?.valueOf()??'')!==String(state.currentPeriodEnd?.valueOf()??'')||row.cancel_at_period_end!==state.cancelAtPeriodEnd||canonical(row.last_payment)!==canonical(state.lastPayment)||canonical(row.pause)!==canonical(state.pause);
-  if(!changed)return row;
-  const why=reason==='updated'?this.reasonOf(row,state):reason;
+  const pendingPlan=await this.planOf(appId,remote.pendingPrices??[]);
+  if(!changed){
+   if(row.pending_plan!==pendingPlan)await this.db.query('UPDATE billing_subscriptions SET pending_plan=$2 WHERE id=$1',[row.id,pendingPlan]);
+   return row;
+  }
+  const why=state.status==='past_due'&&(row.status!=='past_due'||row.access)?'payment_failed':
+   ['updated','payment_failed'].includes(reason)?this.reasonOf(row,state):reason;
   const updated=await this.db.transaction(async tx=>{
    const r=(await tx.query<Sub>(`UPDATE billing_subscriptions SET status=$2,access=$3,plan=$4,cycle=$5,addons=$6,current_period_end=$7,cancel_at_period_end=$8,last_payment=$9,
-    stripe_customer_id=$10,pause=$11,version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,[row.id,state.status,state.access,state.plan,state.cycle,JSON.stringify(state.addons),state.currentPeriodEnd,state.cancelAtPeriodEnd,state.lastPayment?JSON.stringify(state.lastPayment):null,remote.customer,state.pause?JSON.stringify(state.pause):null])).rows[0];
+    stripe_customer_id=$10,pause=$11,pending_plan=$12,version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,[row.id,state.status,state.access,state.plan,state.cycle,JSON.stringify(state.addons),state.currentPeriodEnd,state.cancelAtPeriodEnd,state.lastPayment?JSON.stringify(state.lastPayment):null,remote.customer,state.pause?JSON.stringify(state.pause):null,pendingPlan])).rows[0];
    if(r.customer_id){
     await this.license(tx,r.customer_id,r.app_id,state.access,state.functions);
     await this.emit(tx,r,why);

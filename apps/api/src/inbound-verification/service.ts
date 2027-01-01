@@ -13,7 +13,7 @@ const SWEEP_EVERY_MS = 10 * 60_000;
 export const settingsSchema = z.object({ enabled: z.boolean(), sessionId: uuid.optional(), hourlyLimit: z.number().int().min(1).max(5000).optional() }).strict();
 export const createSchema = z.object({}).strict();
 export const resultSchema = z.object({ code: z.string().refine(isInboundCode, 'Codice non valido') }).strict();
-export type InboundResult = { status: 'pending' | 'number_hidden' | 'expired' } | { status: 'received'; phone: string };
+export type InboundResult = { status: 'pending' | 'expired' } | { status: 'number_hidden'; name?: string } | { status: 'received'; phone: string; name?: string };
 
 const OFF = 'Verifica in entrata non attiva per questa installazione';
 
@@ -29,9 +29,9 @@ export class InboundVerificationService implements OnApplicationBootstrap, OnMod
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
 
-  /** Numeri non letti via alla scadenza; righe via dopo un'ora (servono solo al tetto orario). */
+  /** Numeri e nomi non letti via alla scadenza; righe via dopo un'ora (servono solo al tetto orario). */
   async sweep(db: { query: (sql: string, params?: unknown[]) => Promise<unknown> } = this.db) {
-    await db.query(`UPDATE inbound_verifications SET phone_cipher=NULL WHERE expires_at<=now() AND phone_cipher IS NOT NULL`);
+    await db.query(`UPDATE inbound_verifications SET phone_cipher=NULL,name_cipher=NULL WHERE expires_at<=now() AND (phone_cipher IS NOT NULL OR name_cipher IS NOT NULL)`);
     await db.query(`DELETE FROM inbound_verifications WHERE expires_at<=now() AND created_at<=now() - interval '1 hour'`);
   }
 
@@ -60,7 +60,7 @@ export class InboundVerificationService implements OnApplicationBootstrap, OnMod
       } else {
         await tx.query('UPDATE inbound_verification_settings SET enabled=false,hourly_limit=$2,updated_at=now() WHERE installation_id=$1', [installationId, hourlyLimit]);
         // I codici in giro smettono di valere: riaccendendo non tornano buoni.
-        await tx.query(`UPDATE inbound_verifications SET state='consumed',phone_cipher=NULL WHERE installation_id=$1`, [installationId]);
+        await tx.query(`UPDATE inbound_verifications SET state='consumed',phone_cipher=NULL,name_cipher=NULL WHERE installation_id=$1`, [installationId]);
       }
       await audit(tx as any, actor, 'inbound_verification.config', installationId, { enabled: b.enabled, sessionId: sessionId ?? null, hourlyLimit });
     });
@@ -97,7 +97,7 @@ export class InboundVerificationService implements OnApplicationBootstrap, OnMod
   }
 
   /**
-   * Solo i codici di questa installazione. Il numero si consegna una volta sola; codice sconosciuto, di un'altra
+   * Solo i codici di questa installazione. Numero e nome si consegnano una volta sola; codice sconosciuto, di un'altra
    * installazione, usato o scaduto hanno la stessa risposta.
    */
   async result(installationId: string, body: unknown): Promise<InboundResult> {
@@ -106,14 +106,24 @@ export class InboundVerificationService implements OnApplicationBootstrap, OnMod
     return this.db.transaction(async tx => {
       await this.sweep(tx);
       const row = (await tx.query(
-        `SELECT id,state,phone_cipher,expires_at FROM inbound_verifications WHERE installation_id=$1 AND code_hash=$2 FOR UPDATE`,
+        `SELECT id,state,phone_cipher,name_cipher,expires_at FROM inbound_verifications WHERE installation_id=$1 AND code_hash=$2 FOR UPDATE`,
         [installationId, inboundCodeHash(b.code)])).rows[0];
       if (!row || row.state === 'consumed' || new Date(row.expires_at) <= new Date()) return { status: 'expired' as const };
-      if (row.state !== 'received') return { status: row.state as 'pending' | 'number_hidden' };
+      if (row.state === 'pending') return { status: 'pending' as const };
+      const name = row.name_cipher ? { name: unseal(row.name_cipher) } : {};
+      const delivered = () => audit(tx as any, 'installation:' + installationId, 'inbound_verification.delivered', row.id, {});
+      if (row.state === 'number_hidden') {
+        // Lo stato resta leggibile fino alla scadenza, il nome no.
+        if (row.name_cipher) {
+          await tx.query('UPDATE inbound_verifications SET name_cipher=NULL WHERE id=$1', [row.id]);
+          await delivered();
+        }
+        return { status: 'number_hidden' as const, ...name };
+      }
       const phone = unseal(row.phone_cipher);
-      await tx.query(`UPDATE inbound_verifications SET state='consumed',phone_cipher=NULL WHERE id=$1`, [row.id]);
-      await audit(tx as any, 'installation:' + installationId, 'inbound_verification.delivered', row.id, {});
-      return { status: 'received' as const, phone };
+      await tx.query(`UPDATE inbound_verifications SET state='consumed',phone_cipher=NULL,name_cipher=NULL WHERE id=$1`, [row.id]);
+      await delivered();
+      return { status: 'received' as const, phone, ...name };
     });
   }
 }

@@ -31,3 +31,15 @@ export async function openChatInPage(to:string):Promise<{state:'exists'|'opened'
  }
  return {state:chats?'missing':'unsupported',chatId:null,via:'none'};
 }
+
+/**
+ * Il numero dietro un identificativo «@lid», solo dalla tabella che WhatsApp Web ha già (la stessa che usa il gateway):
+ * nessuna richiesta al mittente e nessun messaggio. `null` se WhatsApp Web non la conosce. Stesse regole di `openChatInPage`.
+ */
+export function lidPhoneInPage(lid:string):string|null{
+ const root=globalThis as any;
+ try{
+  const found=root.require('WAWebLidMigrationUtils').toPn(root.require('WAWebWidFactory').createWid(lid));
+  return typeof found?._serialized==='string'?found._serialized:null;
+ }catch{return null;}
+}

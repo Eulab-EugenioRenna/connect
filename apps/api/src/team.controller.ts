@@ -9,6 +9,7 @@ import {ApiInput} from './openapi.js';
 import {parse,name,key,uuid} from './validation.js';
 import {TeamPolicy} from './team-policy.js';
 import {dropGrants} from './open-registration/grants.js';
+import {guardSeats} from './seats.js';
 import type {TeamContext as Context,TeamDelegation as Delegation} from './team-policy.js';
 
 const roleSchema=z.object({name:z.string().trim().min(1).max(200),permissions:z.array(key).max(1000)}).strict();
@@ -106,10 +107,12 @@ export class TeamController {
    this.team.assertWithin(d,await this.team.rolePermissions(c,roleId),'Il ruolo contiene funzioni fuori dalla propria delega');
   }
   return this.db.transaction(async tx=>{
+   const checkSeats=await guardSeats(tx,c.customerId,c.appId);
    await tx.query('DELETE FROM assignments WHERE subject=$1 AND customer_id=$2 AND app_id=$3',[subject,c.customerId,c.appId]);
    for(const roleId of b.roleIds)await tx.query('INSERT INTO assignments VALUES($1,$2,$3,$4)',[subject,c.customerId,c.appId,roleId]);
    // Un'assegnazione esplicita riattiva l'accesso revocato in precedenza alla stessa applicazione.
    if(b.roleIds.length)await tx.query('DELETE FROM app_access_revocations WHERE customer_id=$1 AND app_id=$2 AND subject=$3',[c.customerId,c.appId,subject]);
+   await checkSeats();
    await audit(tx,c.subject,'team.user.roles',subject,{localUserId:target.localUserId,roleIds:b.roleIds});
    return {subject,localUserId:target.localUserId,roleIds:b.roleIds,accessRestored:b.roleIds.length>0};
   });
@@ -134,7 +137,9 @@ export class TeamController {
   this.team.assertWithin(d,await this.team.userPermissions(c,subject),'L’utente possiede funzioni fuori dalla propria delega');
   if(!(await this.db.query('SELECT 1 FROM assignments WHERE subject=$1 AND customer_id=$2 AND app_id=$3 LIMIT 1',[subject,c.customerId,c.appId])).length)throw new ConflictException('Assegna prima almeno un ruolo dell’applicazione');
   return this.db.transaction(async tx=>{
+   const checkSeats=await guardSeats(tx,c.customerId,c.appId);
    await tx.query('DELETE FROM app_access_revocations WHERE customer_id=$1 AND app_id=$2 AND subject=$3',[c.customerId,c.appId,subject]);
+   await checkSeats();
    await audit(tx,c.subject,'team.user.restore',subject,{localUserId:target.localUserId,appId:c.appId});
    return {restored:true,subject,localUserId:target.localUserId};
   });

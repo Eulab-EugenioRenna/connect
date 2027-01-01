@@ -1,4 +1,5 @@
 import { OnApplicationBootstrap, OnModuleDestroy, BadRequestException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { guardSubjectSeats } from '../seats.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Database, audit } from '../database.js';
@@ -341,14 +342,20 @@ export class OpenRegistrationService implements OnApplicationBootstrap, OnModule
     await this.person(appId, subject);
     await this.db.transaction(tx => audit(tx as any, actor, 'open_registration.block.requested', subject, { appId, blocked: b.blocked }));
     // Prima il provider (chiude le sessioni), poi i dati: se fallisce il provider non resta una persona a metà.
-    const user = (await this.identities.request(`/users/${encodeURIComponent(subject)}`)).body;
-    await this.identities.request(`/users/${encodeURIComponent(subject)}`, 'PUT', { ...user, enabled: !b.blocked });
-    if (b.blocked) await this.identities.request(`/users/${encodeURIComponent(subject)}/logout`, 'POST');
+    const provider = async () => {
+      const user = (await this.identities.request(`/users/${encodeURIComponent(subject)}`)).body;
+      await this.identities.request(`/users/${encodeURIComponent(subject)}`, 'PUT', { ...user, enabled: !b.blocked });
+      if (b.blocked) await this.identities.request(`/users/${encodeURIComponent(subject)}/logout`, 'POST');
+    };
+    if (b.blocked) await provider();
     await this.db.transaction(async tx => {
+      const checkSeats = b.blocked ? null : await guardSubjectSeats(tx, subject);
       await tx.query('UPDATE open_identities SET blocked=$2 WHERE subject=$1', [subject, b.blocked]);
       await tx.query('UPDATE identities SET enabled=$2 WHERE subject=$1', [subject, !b.blocked]);
       if (b.blocked) await tx.query('UPDATE open_devices SET revoked_at=now() WHERE subject=$1 AND revoked_at IS NULL', [subject]);
       await audit(tx as any, actor, b.blocked ? 'open_registration.block' : 'open_registration.unblock', subject, { appId });
+      // Sblocco: i posti del piano si controllano prima di riaprire l'accesso nel provider.
+      if (checkSeats) { await checkSeats(); await provider(); }
     });
     return { subject, blocked: b.blocked };
   }
