@@ -128,6 +128,10 @@ try {
       await db.query(await readFile('infra/postgres/030-funzioni-identita-e-verifica-in-entrata.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('030')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='033'")).rowCount) {
+      await db.query(await readFile('infra/postgres/033-scadenza-credenziali.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('033')");
+    }
   });
-  console.log('Migrazioni verificate (ultima: 030)');
+  console.log('Migrazioni verificate (ultima: 033)');
 } finally { await database.onModuleDestroy(); }

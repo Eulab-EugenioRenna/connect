@@ -53,6 +53,7 @@ export async function harness(settings={}){
  await pg.exec(await readFile('infra/postgres/023-whatsapp-piu-numeri.sql','utf8'));
  await pg.exec(await readFile('infra/postgres/024-registrazione-aperta.sql','utf8'));await pg.exec(await readFile('infra/postgres/025-registrazione-aperta-limiti.sql','utf8'));await pg.exec(await readFile('infra/postgres/026-registrazione-aperta-conservazione.sql','utf8'));
  await pg.exec(await readFile('infra/postgres/030-funzioni-identita-e-verifica-in-entrata.sql','utf8'));
+ await pg.exec(await readFile('infra/postgres/033-scadenza-credenziali.sql','utf8'));
  const store={query:async(sql,params=[])=> (await pg.query(sql,params)).rows,transaction:async fn=>pg.transaction(async tx=>fn({query:async(sql,params=[])=>{const r=await tx.query(sql,params);return {...r,rowCount:r.rowCount??r.affectedRows??r.rows.length};}})),onModuleDestroy:async()=>{}};
  const {AppModule,configureApp}=await import('../dist/server/apps/api/src/app.js');const {Database}=await import('../dist/server/apps/api/src/database.js');
  let readCatalog=async()=>{throw new Error('Fonte di test non disponibile');};
