@@ -3,7 +3,7 @@ import type {Database} from '../../api/src/database.js';
 import type {WhatsAppBotService} from '../../api/src/whatsapp-bot.service.js';
 import {interactiveContentSchema} from '../../api/src/whatsapp-interactive.js';
 import {isRegistrationCodeText} from '../../api/src/open-registration/providers.js';
-import {receiveInboundCode,type LidPhone} from '../../api/src/inbound-verification/receive.js';
+import {hideQuotedCode,receiveInboundCode,type LidPhone} from '../../api/src/inbound-verification/receive.js';
 
 /** Shared by history, ordinary provider messages and normalized interactive callbacks. */
 export async function recordMessage(db:Database,bots:WhatsAppBotService,session:any,m:any,emit:boolean,media?:string,lidPhone?:LidPhone){
@@ -18,7 +18,9 @@ export async function recordMessage(db:Database,bots:WhatsAppBotService,session:
  const direction=m.fromMe===true?'out':m.fromMe===false?'in':'unknown';
  const providerTime=typeof m.t==='number'&&Number.isFinite(m.t)&&m.t>0&&m.t<8640000000000;
  const occurredAt=providerTime?new Date(m.t*1000):new Date();
- const body={timestampSource:providerTime?'provider':'connect',interactive:interactive.success?interactive.data:null,text:typeof m.body==='string'?m.body:typeof m.caption==='string'?m.caption:'',senderName:typeof m.sender?.pushname==='string'?m.sender.pushname.slice(0,200):null,quotedText:typeof m.quotedMsg?.body==='string'?m.quotedMsg.body.slice(0,2000):null,mimetype:m.mimetype||null,filename:m.filename||null,media:media||null,mediaAvailable:!!media,selectedButtonId:m.selectedButtonId||null,poll:m.pollData||null};
+ let quotedText=typeof m.quotedMsg?.body==='string'?m.quotedMsg.body.slice(0,2000):null;
+ if(quotedText&&await hideQuotedCode(db,session,m.quotedMsg.body))quotedText=null;
+ const body={timestampSource:providerTime?'provider':'connect',interactive:interactive.success?interactive.data:null,text:typeof m.body==='string'?m.body:typeof m.caption==='string'?m.caption:'',senderName:typeof m.sender?.pushname==='string'?m.sender.pushname.slice(0,200):null,quotedText,mimetype:m.mimetype||null,filename:m.filename||null,media:media||null,mediaAvailable:!!media,selectedButtonId:m.selectedButtonId||null,poll:m.pollData||null};
  await db.transaction(async tx=>{
   // Refuse stale callbacks after connection rotation, including callbacks from another installation.
   // A person's connection belongs to the account: its archive anchor can move (an app removed), so the current one is read.

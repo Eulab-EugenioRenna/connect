@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
 // @ts-ignore JavaScript harness
 import {harness} from './harness.mjs';
 import {ConnectServer} from '../packages/sdk/src/server.js';
 // @ts-ignore compilato da `tsc` prima dei test
 import {recordMessage} from '../dist/server/apps/runner/src/message-record.js';
+// @ts-ignore compilato da `tsc` prima dei test
+import {syncHistory} from '../dist/server/apps/runner/src/history-sync.js';
 
 // EUL-2478: verifica in entrata. La persona scrive al numero WhatsApp un codice monouso; il backend dell'app viene a sapere
 // da quale numero è arrivato, e nient'altro. Nessun messaggio reale: i messaggi sono passati a mano a `recordMessage`.
@@ -94,7 +97,8 @@ test('Gli altri messaggi seguono la strada di sempre e non si leggono da qui',as
   await receive(h,session,message(made.code,'120363000000000000@g.us',{isGroupMsg:true,author:'393331234567@c.us'}));
   await receive(h,session,message(made.code,'status@broadcast'));
   assert.deepEqual((await result(h,s,made.code)).body,{status:'pending'});
-  assert.equal((await archived(h)).length,5,'archivio invariato rispetto a prima');
+  // Su questo numero la forma del codice non si archivia mai in entrata (EUL-3066): resta il resto.
+  assert.deepEqual((await archived(h)).map((r:any)=>r.body.text),['Buongiorno, a che ora è la messa?',made.code],'solo il messaggio normale e quello in uscita');
   assert.deepEqual((await result(h,s,'EULAB-ZZZZZZZZ')).body,{status:'expired'});
   // Le chiamate accettano solo il codice: niente testo, niente elenco, niente altri parametri.
   for(const body of [{},{code:'messa'},{code:made.code,text:true}])assert.equal((await h.injectRequest('/v1/inbound-verification/result','POST',body,server(s))).status,400,JSON.stringify(body));
@@ -288,5 +292,152 @@ test('Mittente @lid senza numero nel contatto: si chiede a WhatsApp Web la corri
   await receive(h,session,message('EULAB-ZZZZZZZZ',LID),[],async lid=>{asked.push(lid);return null;});
   await receive(h,session,message('Buongiorno',LID),[],async lid=>{asked.push(lid);return null;});
   assert.deepEqual(asked,[]);
+ }finally{await h.close();}
+});
+
+// EUL-3066: sul numero usato per la verifica la forma del codice non si archivia mai, neanche rileggendo la cronologia.
+const contacts=(h:any)=>h.store.query('SELECT chat_id,profile FROM wa_contacts ORDER BY chat_id');
+const leftovers=async(h:any)=>JSON.stringify([await h.store.query('SELECT chat_id,body FROM messages'),await contacts(h),await h.store.query('SELECT payload FROM events')]);
+const DAY=86400;
+const reread=(h:any,session:any,chats:Array<{id:string;name?:string;messages:any[]}>)=>syncHistory(h.store,session,{
+ getAllChats:async()=>chats.map(c=>({id:c.id,name:c.name,t:Math.max(0,...c.messages.map(m=>m.t))})),
+ getAllMessagesInChat:async(id:string)=>chats.find(c=>c.id===id)!.messages,
+},(m:any)=>recordMessage(h.store,{receive:async()=>{}},session,m,false),()=>true);
+/** Lo stesso numero scollegato e ricollegato: sessione nuova, stesso archivio, la verifica punta ancora alla vecchia. */
+async function relink(h:any,session:any){
+ await h.store.query("UPDATE wa_sessions SET state='disconnected',closed_at=now() WHERE id=$1",[session.id]);
+ const id=randomUUID();
+ await h.store.query("INSERT INTO wa_sessions(id,installation_id,runner_id,archive_id,number,state) VALUES($1,$2,'r1',$3,$4,'connected')",[id,session.installation_id,session.archive_id,NUMBER]);
+ return {...session,id};
+}
+
+test('Rilettura della cronologia dopo la pulizia: del messaggio col codice non restano testo, numero né nome',async()=>{
+ const h=await harness();try{
+  const {s,session}=await ready(h),now=Math.floor(Date.now()/1000);
+  const old=message('Buongiorno','393330000001@c.us',{t:now-3*DAY});
+  await receive(h,session,old);await h.store.query('UPDATE wa_archives SET history_synced_at=now()');
+  const codes:any[]=[];
+  for(let i=0;i<5;i++){
+   const code=(await create(h,s)).body.code,m=message('Prenotazione posto\nCodice: '+code,`39333000010${i}@c.us`,{t:now-DAY,sender:{pushname:'Maria Rossi'}});
+   codes.push(m);await receive(h,session,m);await result(h,s,code);
+  }
+  // Una chat vecchia che l'aggiornamento salta senza leggerla, e una persona che scrive anche altro.
+  const skipped=message((await create(h,s)).body.code,'393330000200@c.us',{t:now-10*DAY});
+  await receive(h,session,skipped);
+  const chatting=message('A che ora è la messa?','393330000100@c.us',{t:now-DAY});
+  await h.store.query("UPDATE inbound_verifications SET created_at=now()-interval '1 day',expires_at=now()-interval '23 hours'");
+  await create(h,s);
+  assert.equal((await h.store.query('SELECT count(*)::int AS n FROM inbound_verifications'))[0].n,1,'le righe dei codici non ci sono più');
+  const chats=[
+   {id:old.from,name:'Carlo Bianchi',messages:[old]},
+   ...codes.map((m,i)=>({id:m.from,name:'Maria Rossi '+i,messages:i?[m]:[m,chatting]})),
+   {id:skipped.from,name:'Maria Saltata',messages:[skipped]},
+   {id:'120363000000000000@g.us',name:'Coro',messages:[]},
+  ];
+  const check=async(current:any,why:string)=>{
+   const r=await reread(h,current,chats);assert.equal(r.complete,true);
+   const left=await leftovers(h);
+   for(const trace of ['EULAB-','393330000101','393330000102','393330000103','393330000104','393330000200','Maria Saltata','Maria Rossi 1'])assert.equal(left.includes(trace),false,why+': '+trace);
+   assert.deepEqual((await contacts(h)).map((c:any)=>[c.chat_id,c.profile.name]),
+    [['120363000000000000@g.us','Coro'],[old.from,'Carlo Bianchi'],[chatting.from,'Maria Rossi 0']],why+': nomi solo dei gruppi e delle chat con messaggi in archivio');
+  };
+  await check(session,'stessa sessione (riavvio del runner)');
+  const relinked=await relink(h,session);
+  await check(relinked,'numero ricollegato: sessione nuova');
+  // Primo collegamento completo: lo stesso numero passa a un'altra installazione, con un archivio suo.
+  await h.store.query("UPDATE wa_sessions SET state='disconnected',closed_at=now() WHERE id=$1",[relinked.id]);
+  const elsewhere=await whatsapp(h,(await installation(h,'altra')).installationId);
+  const full=await reread(h,elsewhere,chats);assert.equal(full.mode,'full');
+  const left=await leftovers(h);
+  assert.equal(left.includes('EULAB-'),false,left);assert.equal(left.includes('393330000101'),false);assert.equal(left.includes('Maria Saltata'),false);
+ }finally{await h.close();}
+});
+
+test('La forma del codice non si archivia in nessun modo in entrata, anche a verifica spenta o spostata su un altro numero',async()=>{
+ const h=await harness();try{
+  const {s,session}=await ready(h),FAKE='EULAB-ZZZZZZZZ';
+  const shapes=()=>[
+   message(FAKE),message('Codice: '+FAKE.toLowerCase()),message(FAKE+' '+'x'.repeat(1200)),
+   message(FAKE,'157325323190291@lid'),message(FAKE,'120363000000000000@g.us',{isGroupMsg:true,author:'393331234567@c.us'}),
+   message('',undefined,{type:'image',body:undefined,caption:FAKE}),message(FAKE,undefined,{type:'extended'}),message(FAKE,undefined,{fromMe:undefined}),
+  ];
+  const nothing=async(why:string)=>{for(const m of shapes())await receive(h,session,m);assert.equal((await archived(h)).length,0,why);assert.equal((await h.store.query('SELECT count(*)::int AS n FROM events'))[0].n,0,why);};
+  await nothing('verifica accesa');
+  await settings(h,s,{enabled:false});await nothing('verifica spenta');
+  const other=await whatsapp(h,(await installation(h,'altra')).installationId,'390300000000');
+  assert.equal((await settings(h,s,{enabled:true,sessionId:other.id})).status,200);await nothing('verifica spostata su un altro numero');
+  // Una risposta che cita il messaggio col codice resta, senza la citazione.
+  await receive(h,session,message('Ecco fatto',undefined,{fromMe:true,quotedMsg:{body:'Prenotazione posto '+FAKE}}));
+  assert.deepEqual((await archived(h)).map((r:any)=>[r.body.text,r.body.quotedText]),[['Ecco fatto',null]]);
+ }finally{await h.close();}
+});
+
+test('Un numero mai usato per la verifica archivia come prima, nomi compresi',async()=>{
+ const h=await harness();try{
+  const s=await installation(h,'book'),session=await whatsapp(h,s.installationId),m=message('EULAB-ZZZZZZZZ');
+  await reread(h,session,[{id:m.from,name:'Maria',messages:[m]},{id:'393330000009@c.us',name:'Senza messaggi',messages:[]}]);
+  assert.equal((await archived(h)).length,1);assert.equal((await contacts(h)).length,2);
+ }finally{await h.close();}
+});
+
+test('La migrazione 035 segna i numeri già usati per la verifica, anche se poi spenta o spostata',async()=>{
+ const h=await harness();try{
+  const {s}=await ready(h),other=await whatsapp(h,(await installation(h,'altra')).installationId,'390300000000');
+  await settings(h,s,{enabled:true,sessionId:other.id});await settings(h,s,{enabled:false});
+  await h.store.query('DELETE FROM inbound_verification_numbers');
+  await h.pg.exec(await readFile('infra/postgres/035-verifica-in-entrata-numeri.sql','utf8'));
+  assert.deepEqual((await h.store.query('SELECT number FROM inbound_verification_numbers ORDER BY number')).map((r:any)=>r.number),[NUMBER,'390300000000']);
+ }finally{await h.close();}
+});
+
+/** Una ricerca del numero che risponde solo quando lo dice la prova. */
+function slowLookup(answer='393331234567@c.us'){
+ const asked:string[]=[];let release=()=>{},started=()=>{};
+ const gate=new Promise<void>(r=>release=r),running=new Promise<void>(r=>started=r);
+ return {asked,release:()=>release(),running,lidPhone:async(lid:string)=>{asked.push(lid);started();await gate;return answer;}};
+}
+const stored=async(h:any)=>(await h.store.query('SELECT state,phone_cipher,name_cipher FROM inbound_verifications'))[0];
+
+test('Ricerca @lid lenta: intanto l’esito si legge e resta in attesa, poi arriva il numero',async()=>{
+ const h=await harness();try{
+  const {s,session}=await ready(h),code=(await create(h,s)).body.code,slow=slowLookup();
+  const arrival=receive(h,session,message(code,LID),[],slow.lidPhone);await slow.running;
+  let answered=false;const early=result(h,s,code).then((r:any)=>{answered=true;return r;});
+  await Promise.race([early,new Promise(r=>setTimeout(r,1000))]);
+  const whileLooking=answered;slow.release();await arrival;
+  assert.equal(whileLooking,true,'la richiesta dell’esito non aspetta la ricerca');
+  assert.deepEqual((await early).body,{status:'pending'});
+  assert.deepEqual((await result(h,s,code)).body,{status:'received',phone:'+393331234567'});
+ }finally{await h.close();}
+});
+
+test('Codice scaduto o verifica spenta durante la ricerca @lid: non si scrive niente',async()=>{
+ const h=await harness();try{
+  const {s,session}=await ready(h);
+  for(const meanwhile of [
+   ()=>h.store.query("UPDATE inbound_verifications SET expires_at=now()-interval '1 second'"),
+   ()=>settings(h,s,{enabled:false}),
+  ]){
+   await h.store.query('DELETE FROM inbound_verifications');await settings(h,s,{enabled:true,sessionId:session.id});
+   const code=(await create(h,s)).body.code,slow=slowLookup();
+   const arrival=receive(h,session,message(code,LID,{sender:{pushname:'Maria'}}),[],slow.lidPhone);await slow.running;
+   await meanwhile();slow.release();await arrival;
+   const row=await stored(h);
+   assert.deepEqual([row.phone_cipher,row.name_cipher],[null,null]);assert.notEqual(row.state,'received');
+   assert.equal((await archived(h)).length,0);
+  }
+ }finally{await h.close();}
+});
+
+test('Due arrivi dello stesso codice: vale il primo anche se la sua ricerca è lenta',async()=>{
+ const h=await harness();try{
+  const {s,session}=await ready(h),code=(await create(h,s)).body.code,slow=slowLookup(),second=slowLookup('393999999999@c.us');second.release();
+  const first=receive(h,session,message(code,LID),[],slow.lidPhone);await slow.running;
+  await receive(h,session,message(code,'393999999999@c.us'));
+  await receive(h,session,message(code,'111111111111@lid'),[],second.lidPhone);
+  slow.release();await first;
+  assert.deepEqual(second.asked,[],'una sola ricerca');
+  assert.deepEqual((await result(h,s,code)).body,{status:'received',phone:'+393331234567'});
+  assert.equal((await archived(h)).length,0);
  }finally{await h.close();}
 });

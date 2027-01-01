@@ -5,7 +5,7 @@ La persona **scrive lei** al numero WhatsApp indicato, con un codice monouso nel
 **Spenta di default.** Senza l'interruttore dell'installazione ogni chiamata risponde 403. Nessun messaggio reale è stato usato per provarla: vedi «Cosa resta da provare».
 
 ## Accenderla (solo admin)
-1. Migrazioni **030** e **032** (con le altre, `db:migrate`; backup prima). La 032 aggiunge la colonna del nome: va applicata prima di avviare API e runner nuovi.
+1. Migrazioni **030**, **032** e **035** (con le altre, `db:migrate`; backup prima). La 032 (colonna del nome) e la 035 (numeri usati per la verifica) vanno applicate prima di avviare API e runner nuovi.
 2. Il numero che riceve è una sessione WhatsApp di Connect già collegata, meglio **dedicata**: è dell'attività, oppure serve già quell'installazione. Il numero personale di altri viene rifiutato.
 3. `PUT /v1/installations/{id}/inbound-verification` con `{"enabled": true, "sessionId": "<sessione>", "hourlyLimit": 300}` (`hourlyLimit` facoltativo, 1–5000). `GET` sullo stesso percorso mostra stato, numero e se è collegato.
 4. Se il numero viene scollegato e ricollegato nasce una sessione nuova: va scelta di nuovo (fino ad allora `create` risponde 503).
@@ -51,11 +51,38 @@ Cosa deve fare l'app:
 | Isolamento | un codice si legge solo dall'installazione che l'ha creato, anche se due usano lo stesso numero; per le altre è `expired` |
 | Cosa si guarda | messaggi di testo diretti e in entrata, sul numero scelto, che contengono un codice creato lì |
 | Messaggio con il codice | non entra in archivio, eventi, webhook, n8n né bot |
+| Forma del codice | su un numero usato **anche una sola volta** per la verifica, un messaggio in entrata con `EULAB-XXXXXXXX` (testo o didascalia, qualunque tipo, anche nei gruppi) non si archivia mai: anche senza più il codice, rileggendo la cronologia, a verifica spenta o spostata. Una risposta che lo cita si archivia senza la citazione |
+| Nomi delle chat | sullo stesso numero, il nome di una chat diretta si salva solo se l'archivio ha almeno un suo messaggio (i gruppi come sempre) |
+| Ricerca del numero `@lid` | fuori da ogni transazione; si scrive solo se il codice è ancora in attesa e non scaduto |
 | Altri messaggi | seguono la strada di sempre di quella sessione: da qui non si leggono |
 | Nome | `sender.pushname` del messaggio con il codice (il primo), senza caratteri di controllo, fino a 200 caratteri; se WhatsApp non lo dà il campo non c'è |
 | Dati | del codice solo l'hash; numero e nome cifrati, cancellati alla consegna, alla scadenza o spegnendo; righe cancellate dopo un'ora; nel registro accensioni e consegne, senza numeri né nomi |
 
 **Altri messaggi sul numero dedicato.** Connect li archivia come per ogni sessione collegata: li legge chi ha i permessi WhatsApp sull'installazione **che possiede quella sessione**. Con un numero dedicato, non assegnato all'app della chiesa, l'app non ha modo di leggerli. «Scartarli senza salvarli» (identita.md §4 della prenotazione) **non è implementato**.
+
+## Messaggi col codice già in archivio
+Prima di EUL-3066 un messaggio col codice riletto dalla cronologia poteva finire in archivio (anche quello finto o scritto a mano poteva uscire negli eventi). Questo controllo in **sola lettura** dice se ce ne sono: restituisce solo conteggi e date, nessun testo, numero o nome. Vale prima e dopo la migrazione 035 (richiede la 030).
+
+```sql
+BEGIN READ ONLY;
+WITH n AS (
+ SELECT DISTINCT w.number FROM wa_sessions w WHERE w.number IS NOT NULL AND (
+     EXISTS (SELECT 1 FROM inbound_verification_settings s WHERE s.session_id=w.id)
+  OR EXISTS (SELECT 1 FROM inbound_verifications v WHERE v.session_id=w.id)
+  OR EXISTS (SELECT 1 FROM audit a WHERE a.action='inbound_verification.config' AND a.detail->>'sessionId'=w.id::text AND a.detail->>'enabled'='true'))
+), f AS (SELECT '(^|[^A-Z0-9])EULAB-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}($|[^A-Z0-9])'::text AS forma),
+m AS (SELECT m.archive_id,m.chat_id,m.occurred_at FROM messages m JOIN wa_archives a ON a.id=m.archive_id, f
+      WHERE a.number IN (SELECT number FROM n) AND m.direction<>'out' AND m.body->>'text' ~* f.forma)
+SELECT (SELECT count(*) FROM n) AS numeri_verifica, count(*) AS messaggi, count(DISTINCT (archive_id,chat_id)) AS chat,
+       min(occurred_at) AS dal, max(occurred_at) AS al,
+       (SELECT count(*) FROM wa_contacts c WHERE (c.archive_id,c.chat_id) IN (SELECT archive_id,chat_id FROM m)) AS nomi_chat,
+       (SELECT count(*) FROM events e JOIN wa_sessions w ON w.id=e.session_id, f
+         WHERE w.number IN (SELECT number FROM n) AND e.payload->>'direction'<>'out' AND e.payload->'body'->>'text' ~* f.forma) AS eventi
+FROM m;
+ROLLBACK;
+```
+
+`numeri_verifica = 0` vuol dire che la verifica non è mai stata accesa: non c'è niente da ripulire. La correzione non cancella niente: l'eventuale pulizia si decide a parte.
 
 ## Identificativi nascosti (LID)
 Verificato dal codice del gateway e della libreria installata (`@eulab/openwaunlocked-core` 1.0.0: `wapi.js` e la patch di `patches.json`, offuscata, letta decodificandone le stringhe) e del runner:

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { Database, audit } from '../database.js';
 import { unseal } from '../security.js';
 import { parse, uuid } from '../validation.js';
-import { inboundCodeHash, isInboundCode, newInboundCode } from './receive.js';
+import { inboundCodeHash, isInboundCode, markVerificationNumber, newInboundCode } from './receive.js';
 
 export const INBOUND_CODE_TTL_MS = 10 * 60_000;
 export const INBOUND_DEFAULT_HOURLY_LIMIT = 300;
@@ -57,6 +57,7 @@ export class InboundVerificationService implements OnApplicationBootstrap, OnMod
         await tx.query(
           `INSERT INTO inbound_verification_settings(installation_id,enabled,session_id,hourly_limit) VALUES($1,true,$2,$3)
            ON CONFLICT(installation_id) DO UPDATE SET enabled=true,session_id=$2,hourly_limit=$3,updated_at=now()`, [installationId, sessionId, hourlyLimit]);
+        await markVerificationNumber(tx as any, sessionId!);
       } else {
         await tx.query('UPDATE inbound_verification_settings SET enabled=false,hourly_limit=$2,updated_at=now() WHERE installation_id=$1', [installationId, hourlyLimit]);
         // I codici in giro smettono di valere: riaccendendo non tornano buoni.
@@ -88,6 +89,7 @@ export class InboundVerificationService implements OnApplicationBootstrap, OnMod
       await this.sweep(tx);
       const n = (await tx.query(`SELECT count(*)::int AS n FROM inbound_verifications WHERE installation_id=$1 AND created_at > now() - interval '1 hour'`, [installationId])).rows[0].n;
       if (n >= settings.hourly_limit) return false;
+      await markVerificationNumber(tx as any, settings.session_id);
       await tx.query('INSERT INTO inbound_verifications(id,installation_id,session_id,code_hash,expires_at) VALUES($1,$2,$3,$4,$5)',
         [randomUUID(), installationId, settings.session_id, inboundCodeHash(code), expiresAt]);
       return true;

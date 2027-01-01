@@ -56,6 +56,7 @@ export async function harness(settings={}){
  await pg.exec(await readFile('infra/postgres/031-posti-piano.sql','utf8'));
  await pg.exec(await readFile('infra/postgres/032-verifica-in-entrata-nome.sql','utf8'));
  await pg.exec(await readFile('infra/postgres/033-scadenza-credenziali.sql','utf8'));
+ await pg.exec(await readFile('infra/postgres/035-verifica-in-entrata-numeri.sql','utf8'));
  const store={query:async(sql,params=[])=> (await pg.query(sql,params)).rows,transaction:async fn=>pg.transaction(async tx=>fn({query:async(sql,params=[])=>{const r=await tx.query(sql,params);return {...r,rowCount:r.rowCount??r.affectedRows??r.rows.length};}})),onModuleDestroy:async()=>{}};
  const {AppModule,configureApp}=await import('../dist/server/apps/api/src/app.js');const {Database}=await import('../dist/server/apps/api/src/database.js');
  let readCatalog=async()=>{throw new Error('Fonte di test non disponibile');};
