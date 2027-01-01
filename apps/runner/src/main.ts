@@ -4,6 +4,7 @@ import {n8nWebhookDenial} from '../../api/src/n8n/events.service.js';
 import {recordMessage} from './message-record.js';
 import {runOutbox,recoverInterruptedOutbox,reconcileOutbox} from './outbox.js';
 import {syncHistory} from './history-sync.js';
+import {syncGroups,GROUPS_EVERY_MS} from './group-sync.js';
 import {providerReason} from './openwa.js';
 import {runProviderOperation} from './provider-operation.js';
 import 'reflect-metadata';
@@ -28,6 +29,15 @@ const capacity=Number(process.env.RUNNER_CAPACITY||2);if(!Number.isInteger(capac
 const adapter=new OpenWaAdapter(),clients=new Map<string,WaClient>(),leases=new Map<string,string>(),starting=new Set<string>();
 const queue=new Queue(`wa-${runner}`,{connection:redisOptions()}),hooks=new Queue('webhooks',{connection:redisOptions()});
 let stopping=false,ticking=false;
+const groupsRead=new Map<string,number>();
+/** In background: a slow or failed reading never holds messages back; it is tried again at the next turn. */
+function readGroups(id:string,archiveId:string){
+ const client=clients.get(id);if(!client||Date.now()-(groupsRead.get(id)||0)<GROUPS_EVERY_MS)return;
+ groupsRead.set(id,Date.now());
+ void syncGroups(db,archiveId,client,()=>clients.get(id)===client&&!stopping)
+  .then(r=>console.log(JSON.stringify({component:'groups',level:'info',message:'groups_sync',sessionId:id,...r})))
+  .catch(()=>console.error('Lettura dei gruppi non riuscita',id));
+}
 const codes=new RegistrationCodeFilter();
 const runnerToken=randomUUID();
 if(await redis.set(`runner-owner:${runner}`,runnerToken,'EX',20,'NX')!=='OK')throw new Error('RUNNER_ID già attivo');
@@ -154,6 +164,7 @@ async function tick(){if(ticking||stopping)return;ticking=true;try{
    if(starting.has(s.id)||clients.has(s.id))continue;
    await db.transaction(async tx=>{await tx.query('SELECT id FROM installations WHERE id=$1 FOR UPDATE',[s.installation_id]);if(await purgeWhatsApp(tx,s.installation_id,s.archive_id,s.id))await audit(tx,'runner:'+runner,'whatsapp.history.deleted',s.archive_id||s.id);});
  }
+ for(const s of await db.query("SELECT id,archive_id FROM wa_sessions WHERE runner_id=$1 AND state='connected' AND closed_at IS NULL AND NOT delete_requested AND archive_id IS NOT NULL AND sync_status<>'running'",[runner]))readGroups(s.id,s.archive_id);
  for(const o of await db.query("SELECT o.id FROM outbox o JOIN wa_sessions s ON s.id=o.session_id WHERE s.runner_id=$1 AND o.state='queued' AND (o.not_before IS NULL OR o.not_before<=now())",[runner]))await queue.add('send',{id:o.id},{jobId:o.id,attempts:20,backoff:{type:'exponential',delay:2000},removeOnComplete:true,removeOnFail:100});
  // About once a minute: messages waiting for WhatsApp's acknowledgement are checked again.
  if(++reconcileTicks%12===0)await reconcileOutbox(db,runner,async(sessionId,providerId)=>{const owner=leases.get(sessionId),client=clients.get(sessionId);return owner&&client&&await redis.get(`owner:${sessionId}`)===owner?adapter.ackOf(client,providerId):null;}).catch(()=>console.error('Verifica esiti non disponibile'));

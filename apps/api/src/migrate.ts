@@ -140,6 +140,10 @@ try {
       await db.query(await readFile('infra/postgres/033-scadenza-credenziali.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('033')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='034'")).rowCount) {
+      await db.query(await readFile('infra/postgres/034-whatsapp-gruppi.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('034')");
+    }
   });
-  console.log('Migrazioni verificate (ultima: 033)');
+  console.log('Migrazioni verificate (ultima: 034)');
 } finally { await database.onModuleDestroy(); }

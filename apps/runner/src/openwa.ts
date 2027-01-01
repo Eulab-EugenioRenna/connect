@@ -4,6 +4,7 @@ import {createDecipheriv,createHmac,hkdfSync,timingSafeEqual} from 'node:crypto'
 import path from 'node:path';
 import {required} from '../../api/src/config.js';
 import {readChatIds} from './openwa-history.js';
+import {readGroupMembers} from './group-sync.js';
 import {lidPhoneInPage,openChatInPage} from './openwa-page.js';
 export {lidPhoneInPage,openChatInPage};
 /** The provider said no before sending anything: the message did not leave. */
@@ -162,6 +163,8 @@ export interface WaClient {
  openChat?(to:string):Promise<{state:'exists'|'opened'|'missing'|'unsupported';chatId:string|null;via:string}>;
  /** The phone id (…@c.us) WhatsApp Web already holds for a private «@lid» id, or null. Sends nothing. */
  lidPhone?(lid:string):Promise<string|null>;
+ /** Members of a group this number belongs to. Reads only. */
+ groupMembers?(id:string):Promise<Array<{id:string;admin:boolean}>>;
 }
 // Only this adapter depends on OpenWAUnlocked's lifecycle and method names.
 export class OpenWaAdapter {
@@ -229,6 +232,7 @@ export class OpenWaAdapter {
    messageAck:async id=>{const m=await raw.getMessageById(id);return m&&typeof m.ack==='number'?m.ack:null;},
    openChat:to=>raw.evaluate(openChatInPage,to),
    lidPhone:lid=>raw.evaluate(lidPhoneInPage,lid),
+   groupMembers:id=>raw.evaluate(readGroupMembers,id),
    // Logout uses the public evaluate API. Failure remains unconfirmed in audit.
    logout:async()=>await raw.evaluate(()=>{const api=(globalThis as any).WAPI;if(typeof api?.logout!=='function')throw new Error('LOGOUT_NOT_SUPPORTED');return api.logout();},undefined)===true,
    kill:()=>raw.stop('eulab-stop')
