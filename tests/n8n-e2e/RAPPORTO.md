@@ -2,7 +2,24 @@
 
 27/12/2026 · codice di Connect e del nodo al commit `7248017`, pacchetto `n8n-nodes-eulab-connect` 0.1.0.
 
-## Esito
+## Seconda prova: lettura delle conversazioni e rilievi corretti (EUL-2931)
+
+02/01/2027 · nodo 0.3.0, codice al commit `221497d`.
+
+| n8n | Node | Scenari | Log |
+|---|---|---|---|
+| **1.123.112** | 24.22.3 | **15 su 15** | [esiti-n8n-1.123.112.txt](log/esiti-n8n-1.123.112.txt) |
+| **3.7.6** | 26.15.1 | **15 su 15** | [esiti-n8n-3.7.6.txt](log/esiti-n8n-3.7.6.txt) |
+
+- Nuovi: **S14** (Conversazione · Elenca e Leggi messaggi; una connessione senza ambito riceve `scope_not_granted`)
+  e **S15** (la variante «strumento» per agenti AI non offre e non esegue la lettura).
+- Rilievo 1 corretto: in S09 il nodo dice che il tetto giornaliero è raggiunto.
+- Rilievo 2 corretto: in S09, S12 e S13 il template 2 risponde 429 o 403, mai 200 vuoto.
+- Rilievo 3 corretto: `docs/N8N.md` aggiornata.
+
+Quanto segue è la prima prova, del 27/12.
+
+## Esito del 27/12
 
 | n8n | Node | Scenari | Log |
 |---|---|---|---|
@@ -56,7 +73,7 @@ La rete è `internal`: la prova verifica che da n8n Internet non si raggiunga e 
 
 In S13 il messaggio **già consegnato al provider** prima della revoca parte: si ferma ciò che è ancora in fila.
 
-## Rilievi (fuori dai file di questa prova, da correggere)
+## Rilievi del 27/12 (corretti con EUL-2931)
 
 1. **Il nodo spiega male il tetto giornaliero** (tutte le versioni). Connect risponde `429 n8n_daily_send_limit_reached`;
    `src/client/errors.ts` riconosce solo `daily_limit`, che il server non manda mai, e mostra
