@@ -52,6 +52,8 @@ export async function harness(settings={}){
  await pg.exec(await readFile('infra/postgres/022-billing-pausa.sql','utf8'));
  await pg.exec(await readFile('infra/postgres/023-whatsapp-piu-numeri.sql','utf8'));
  await pg.exec(await readFile('infra/postgres/024-registrazione-aperta.sql','utf8'));await pg.exec(await readFile('infra/postgres/025-registrazione-aperta-limiti.sql','utf8'));await pg.exec(await readFile('infra/postgres/026-registrazione-aperta-conservazione.sql','utf8'));
+ // Gli eventi di billing vanno anche a n8n: le tabelle delle connessioni servono a ogni prova dei pagamenti.
+ await pg.exec(await readFile('infra/postgres/027-n8n-connections.sql','utf8'));await pg.exec(await readFile('infra/postgres/028-n8n-subscriptions.sql','utf8'));await pg.exec(await readFile('infra/postgres/036-n8n-billing.sql','utf8'));
  await pg.exec(await readFile('infra/postgres/030-funzioni-identita-e-verifica-in-entrata.sql','utf8'));
  await pg.exec(await readFile('infra/postgres/031-posti-piano.sql','utf8'));
  await pg.exec(await readFile('infra/postgres/032-verifica-in-entrata-nome.sql','utf8'));

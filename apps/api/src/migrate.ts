@@ -148,6 +148,10 @@ try {
       await db.query(await readFile('infra/postgres/035-verifica-in-entrata-numeri.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('035')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='036'")).rowCount) {
+      await db.query(await readFile('infra/postgres/036-n8n-billing.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('036')");
+    }
   });
-  console.log('Migrazioni verificate (ultima: 035)');
+  console.log('Migrazioni verificate (ultima: 036)');
 } finally { await database.onModuleDestroy(); }

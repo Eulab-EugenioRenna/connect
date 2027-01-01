@@ -50,6 +50,8 @@ export class AutomationService {
   for(const permission of d.functions){const result=await policy.check(p,d.installation_id,permission);if(!result.allowed)return result;}
   return {allowed:true,reason:'granted'};
  }
+ /** Ruolo di amministratore Connect letto adesso dal provider: a una consegna non c'è un token da guardare. */
+ async connectAdmin(subject:string):Promise<boolean>{return (await this.identities.roles(subject)).some(r=>r.name==='eulab-admin');}
  async currentN8n(c:any,tx:PoolClient):Promise<AutomationVerification>{
   const served=await tx.query('SELECT 1 FROM wa_archives WHERE id=$1 AND wa_archive_serves(id,$2::uuid)',[c.archive_id,c.installation_id]);
   if(!served.rows.length)return {allowed:false,reason:'archive_scope_mismatch'};

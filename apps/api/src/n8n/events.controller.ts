@@ -3,12 +3,13 @@ import {ModuleRef} from '@nestjs/core';
 import {ApiTags} from '@nestjs/swagger';
 import {Database} from '../database.js';
 import {N8nEndpoint,n8nContext} from './connection.guard.js';
+import {N8nConnectionService} from './connection.service.js';
 import {N8nEventsService} from './events.service.js';
 
 @Controller('v1/n8n') @ApiTags('n8n')
 export class N8nEventsController {
  constructor(@Inject(ModuleRef) private readonly ref:ModuleRef){}
- private get service(){return new N8nEventsService(this.ref.get(Database,{strict:false}));}
+ private get service(){return new N8nEventsService(this.ref.get(Database,{strict:false}),actor=>this.ref.get(N8nConnectionService,{strict:false}).connectAdmin(actor));}
 
  @Post('subscriptions') @N8nEndpoint('n8n.events') @Header('Cache-Control','no-store')
  subscribe(@Req() req:any,@Body() body:unknown){return this.service.subscribe(n8nContext(req),body);}

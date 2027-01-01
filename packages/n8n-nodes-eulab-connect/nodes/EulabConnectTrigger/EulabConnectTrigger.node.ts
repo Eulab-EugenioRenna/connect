@@ -24,7 +24,7 @@ export class EulabConnectTrigger implements INodeType {
 		group: ['trigger'],
 		version: [1],
 		subtitle: '={{$parameter["events"].join(", ")}}',
-		description: 'Starts a workflow when EULAB Connect receives a WhatsApp event',
+		description: 'Starts a workflow on EULAB Connect events: WhatsApp and subscriptions',
 		defaults: { name: 'EULAB Connect Trigger' },
 		inputs: [],
 		outputs: [NodeConnectionTypes.Main],
@@ -61,6 +61,12 @@ export class EulabConnectTrigger implements INodeType {
 						name: 'Session State',
 						value: 'session.state',
 						description: 'WhatsApp connected, disconnected or waiting for the QR code',
+					},
+					{
+						name: 'Subscription Updated',
+						value: 'billing.subscription.updated',
+						description:
+							'A customer subscription changed: payments, plan, cancellation. All customers; the connection needs the billing scope.',
 					},
 				],
 				default: ['message.received'],

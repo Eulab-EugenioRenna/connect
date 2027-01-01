@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHmac,randomUUID} from 'node:crypto';
 import {readFile,readdir} from 'node:fs/promises';
 import {unseal} from '../../dist/server/apps/api/src/security.js';
+import {emitN8nBilling} from '../../dist/server/apps/api/src/n8n/events.service.js';
 import {PRIVATE_CHAT,GROUP_CHAT} from './shared.mjs';
 import * as c from './client.mjs';
 const {q,until,sleep,state,provider,proxy,rest,admin,call}=c;
@@ -154,6 +155,31 @@ await scenario('S08','Template 3: esito invio (message.sent, message.ack) fino a
   await until('riga «delivered»',async()=>(await c.outputs(ACK_FLOW,'Prepara riga')).some(r=>r.stato==='delivered'&&r.providerId===sent.id));
  }finally{await c.deactivate(ACK_FLOW);}
  return 'righe «inviato» e «delivered» con lo stesso providerId';
+});
+
+await scenario('S16','Template 4: abbonamento → avviso; serve n8n.billing, solo pagamento fallito e disdetta',async()=>{
+ const main={connection:state.connection,credential:state.credential};
+ const created=await admin('POST','/v1/admin/n8n-connections',{installationId:state.installation,archiveId:state.archive,label:'prova abbonamenti',consent:true,scopes:['n8n.events','n8n.send','n8n.billing'],billingConsent:true});
+ const connectionString=Buffer.from(JSON.stringify({apiUrl:'https://connect.e2e.test',connectionId:created.connection.id,secret:created.secret})).toString('base64');
+ state.connection=created.connection.id;
+ state.credential=(await rest('POST','/rest/credentials',{name:'EULAB Connect (abbonamenti)',type:'eulabConnectApi',data:{connectionString}})).id;
+ // La tabella degli eventi non ha un pagamento vero alle spalle: si usa la stessa funzione del servizio pagamenti.
+ const emit=reason=>emitN8nBilling({query:async(sql,params)=>({rows:await q(sql,params)})},{reason,subscription:{appId:'e2e-app',localTenantId:'azienda-di-prova',customerId:randomUUID(),plan:'base',status:reason==='payment_failed'?'past_due':'active',access:reason!=='payment_failed',currentPeriodEnd:'2027-01-20T10:00:00.000Z',cancelAtPeriodEnd:reason==='cancel_scheduled'}});
+ try{
+  const wf=c.withCredential(await c.workflow('eulabBilling04'));
+  wf.nodes.find(n=>n.name==='Avvisa').parameters.chatId=PRIVATE_CHAT;
+  await c.save(wf);await c.activate('eulabBilling04');
+  try{
+   let before=await count();await emit('payment_failed');
+   const [failed]=await exactly(before,1,'avviso di pagamento fallito');
+   assert.equal(failed.to,PRIVATE_CHAT);assert.match(failed.text,/^Pagamento non riuscito\nApp: e2e-app\nAzienda: azienda-di-prova\n/);
+   before=await count();await emit('renewed');await quiet(before);
+   before=await count();await emit('cancel_scheduled');
+   const [expiring]=await exactly(before,1,'avviso di scadenza');
+   assert.match(expiring.text,/^Abbonamento in scadenza\n[\s\S]*Fine periodo: 2027-01-20$/);
+  }finally{await c.deactivate('eulabBilling04');}
+ }finally{Object.assign(state,main);}
+ return 'pagamento fallito → avviso; rinnovo → niente; disdetta → avviso';
 });
 
 await scenario('S09','Tetto giornaliero della connessione: oltre il limite nessun invio',async()=>{

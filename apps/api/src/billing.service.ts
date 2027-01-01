@@ -9,6 +9,7 @@ import {IdentitiesService} from './identities.service.js';
 import {MailService} from './mail.service.js';
 import {billingCode,billingCycles} from './billing-catalog.js';
 import {lockSeats,planUsers,seatHolders} from './seats.js';
+import {emitN8nBilling} from './n8n/events.service.js';
 
 /**
  * Gateway pagamenti (docs/PAGAMENTI.md § 4-7). Il prodotto chiede un pagamento, Stripe incassa e avvisa Connect,
@@ -439,8 +440,10 @@ export class BillingService {
    AND NOT (p.feature_key=ANY($3::text[]))`,[customerId,appId,functions]);
  }
 
- /** Evento billing.subscription.updated all'indirizzo registrato dalla sorgente (§ 7). */
+ /** Evento billing.subscription.updated all'indirizzo registrato dalla sorgente (§ 7) e alle connessioni n8n autorizzate. */
  private async emit(tx:any,s:Sub,reason:string){
+  // Prima di tutto: n8n lo riceve anche se la sorgente non ha un webhook o l'installazione del cliente non è individuabile.
+  await emitN8nBilling(tx,{reason,subscription:this.view(s)});
   let installation=s.installation_id;
   if(!installation){
    const rows=(await tx.query('SELECT i.id FROM source_installation_bindings b JOIN installations i ON i.id=b.installation_id WHERE b.source_id=$1 AND i.customer_id=$2 AND i.app_id=$3',[s.source_id,s.customer_id,s.app_id])).rows;

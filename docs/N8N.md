@@ -2,17 +2,18 @@
 
 **EULAB Connect** decide chi può usare le funzioni di un'applicazione, compresi i numeri WhatsApp collegati. **n8n** è un programma per automatizzare passaggi (workflow). L'integrazione collega un numero WhatsApp di Connect a un workflow: arriva un messaggio e parte il workflow; il workflow può rispondere da quel numero.
 
-Due nodi, nel pacchetto `n8n-nodes-eulab-connect` (versione 0.3.0):
+Due nodi, nel pacchetto `n8n-nodes-eulab-connect` (versione 0.4.0):
 
-- **EULAB Connect Trigger**: avvia il workflow a un evento.
+- **EULAB Connect Trigger**: avvia il workflow a un evento WhatsApp o a un cambio di abbonamento.
 - **EULAB Connect**: invia testo, legge lo stato, ritira, verifica un permesso, elenca le sessioni, legge le conversazioni (sola lettura).
 
-## Stato al 01/01/2027
+## Stato al 02/01/2027
 
 | Pezzo | Su `main` | In produzione |
 |---|---|---|
 | Connessione n8n (API e pagina admin), Trigger, invio, stato, ritiro, verifica, sessioni | presente | sì, dal commit `501fdf5` |
-| Nodo | 0.3.0 | 0.2.0 sul n8n di EULAB |
+| Evento «Abbonamento aggiornato» (`n8n.billing`, migrazione 036) | presente | no |
+| Nodo | 0.4.0 | 0.2.0 sul n8n di EULAB |
 | Lettura delle conversazioni | presente, spenta finché `N8N_READ_ENABLED` non è `true` | no |
 | Pacchetto su npm | non pubblicato | — |
 | n8n Cloud | non disponibile | — |
@@ -28,6 +29,8 @@ Chi la crea deve avere il ruolo di amministratore EULAB **e**, sull'installazion
 Serve il **consenso**: messaggi e numeri di quel WhatsApp usciranno verso il server n8n. Senza, l'API risponde 400; con il consenso, lo scrive nel registro (`n8n.connection.create`).
 
 La **lettura delle conversazioni** è spenta di default e ha un consenso a parte: nella pagina si accende con la casella dedicata; via API servono `"scopes":["n8n.events","n8n.send","n8n.verify","n8n.read"]` e `"readConsent":true`. Le connessioni già create non la ricevono, nemmeno ruotandole: per leggere se ne crea una nuova.
+
+Gli **abbonamenti** (`billing.subscription.updated`) sono spenti di default e hanno un consenso a parte: nella pagina si accendono con «Avvisa n8n quando cambia un abbonamento»; via API servono `"scopes":["n8n.events","n8n.send","n8n.verify","n8n.billing"]` e `"billingConsent":true`. Come per la lettura, una connessione esistente non li riceve: se ne crea una nuova.
 
 **Dalla pagina admin:** **Integrazioni · n8n** → installazione, numero, scadenza, consenso → **Crea connessione** → copia la stringa. Si vede **una volta sola**.
 
@@ -63,9 +66,9 @@ Il pacchetto non è su npm: si costruisce dal repository.
 
 ```sh
 cd packages/n8n-nodes-eulab-connect
-npm ci && npm run build && npm pack      # crea n8n-nodes-eulab-connect-0.3.0.tgz
+npm ci && npm run build && npm pack      # crea n8n-nodes-eulab-connect-0.4.0.tgz
 mkdir -p ~/.n8n/nodes && cd ~/.n8n/nodes
-npm install /percorso/n8n-nodes-eulab-connect-0.3.0.tgz --omit=peer
+npm install /percorso/n8n-nodes-eulab-connect-0.4.0.tgz --omit=peer
 # riavvia n8n
 ```
 
@@ -93,12 +96,23 @@ La connessione ha degli ambiti. Ognuno richiede che **chi l'ha creata** abbia, i
 | `n8n.send` | sì | invio, stato, ritiro | `whatsapp.manage`, `whatsapp.send` |
 | `n8n.verify` | sì | verifica permesso, sessioni | `whatsapp.manage` |
 | `n8n.read` | no | lettura conversazioni (sola lettura, solo testo) | `whatsapp.read`; il server deve avere `N8N_READ_ENABLED=true` |
+| `n8n.billing` | no | Trigger degli abbonamenti, di **tutti i clienti** | `whatsapp.manage` e ruolo **amministratore Connect**; vuole anche `n8n.events` |
 
 A ogni richiesta Connect ricontrolla identità, appartenenza, ruolo, funzioni acquistate e licenza di quella persona. Se ne perde uno, le richieste vengono rifiutate con il motivo (per esempio `license_expired`). Le richieste da browser sono rifiutate. Ogni uso, riuscito o negato, finisce nel registro operazioni.
 
 ## 4. I nodi
 
-**Trigger** — eventi: Message Received (predefinito), Interactive Response, Message Sent, Message Delivery Status, Bot Step, Bot Completed, Session State. Opzioni: Archive ID, Include Own Messages (spenta), Private Chats Only (accesa: ignora gruppi, stati e canali). Verifica la firma, scarta le richieste più vecchie di 5 minuti e le riconsegne dello stesso evento (per 24 ore, fino a 1000 eventi). Campi in uscita: [OUTPUT.md](../packages/n8n-nodes-eulab-connect/nodes/EulabConnectTrigger/OUTPUT.md).
+**Trigger** — eventi: Message Received (predefinito), Interactive Response, Message Sent, Message Delivery Status, Bot Step, Bot Completed, Session State, Subscription Updated (vedi sotto). Opzioni: Archive ID, Include Own Messages (spenta), Private Chats Only (accesa: ignora gruppi, stati e canali). Verifica la firma, scarta le richieste più vecchie di 5 minuti e le riconsegne dello stesso evento (per 24 ore, fino a 1000 eventi). Campi in uscita: [OUTPUT.md](../packages/n8n-nodes-eulab-connect/nodes/EulabConnectTrigger/OUTPUT.md).
+
+### Abbonamento aggiornato
+
+Evento `billing.subscription.updated` (nel nodo: **Subscription Updated**). Parte a ogni cambio di abbonamento nato dai pagamenti di Connect, **di qualunque cliente e app**: l'installazione e il numero della connessione non lo filtrano. Arriva anche se l'app non ha registrato un proprio webhook di billing; i webhook di billing delle app non cambiano.
+
+- **Contenuto:** `payload.reason` e `payload.subscription`, l'oggetto di [PAGAMENTI.md § 6](PAGAMENTI.md). Nessun dato di carta. Il nodo porta in alto `reason`, `appId`, `customerId`, `localTenantId`, `plan`, `status`, `access`, `currentPeriodEnd`, `cancelAtPeriodEnd`.
+- `installationId` è quello della connessione: il cliente si riconosce da `customerId` o `localTenantId`.
+- Firma, tentativi e scarto dei doppioni sono quelli degli altri eventi. A **ogni tentativo** Connect ricontrolla connessione, ambito, diritti dell'autore e il suo ruolo di amministratore; se manca, la consegna si annulla.
+- Non c'è un avviso «sta per scadere» a distanza di giorni: la scadenza si conosce quando il cliente disdice (`cancel_scheduled`, con `currentPeriodEnd`).
+- Solo dal Trigger: la lettura a intervalli (`GET /v1/n8n/events`) non lo include. Gli eventi persi mentre il workflow è spento non si recuperano.
 
 **Azioni** — Conversation: Get Many, Get Messages. Message: Send Text, Get Delivery Status, Withdraw. Permission: Verify. Session: Get Many. Il nodo si può usare anche come strumento di un agente AI, **esclusa la lettura** delle conversazioni: la variante strumento non la offre e la rifiuta anche se scritta a mano nel workflow.
 
@@ -139,6 +153,7 @@ n8n import:workflow --separate --input=examples/n8n
 | `01-messaggio-ricevuto-risposta.json` | risponde a chi scrive, solo a quella chat | credenziale, testo |
 | `02-evento-esterno-invio-idempotente.json` | un sistema esterno chiama n8n e parte un messaggio; lo stesso ordine usa la stessa chiave; se l'invio è rifiutato il chiamante riceve un codice di errore HTTP con `errore` e `messaggio`, mai un 200 | credenziale EULAB, credenziale Header Auth, percorso, testo |
 | `03-esito-invio-foglio.json` | scrive inviato / consegnato / letto in un Google Sheet, una riga per messaggio | credenziale EULAB, credenziale Google, ID del documento |
+| `04-abbonamento-avviso.json` | avvisa un numero interno se un pagamento fallisce o un cliente disdice | credenziale EULAB con `n8n.billing`, numero o gruppo dell'avviso |
 
 Ogni template ha una nota con i passi. Si importano spenti e non contengono dati reali.
 
@@ -146,7 +161,7 @@ Ogni template ha una nota con i passi. Si importano spenti e non contengono dati
 
 - Solo testo: niente allegati né pulsanti in uscita.
 - La lettura delle conversazioni è solo testo e solo dal nodo azioni: nessun evento o template.
-- Niente eventi di licenze, pagamenti, appuntamenti o registrazioni.
+- Dei pagamenti c'è solo «Abbonamento aggiornato»; niente eventi di appuntamenti o registrazioni, né per le licenze gestite a mano.
 - Niente creazione di sessioni o QR da n8n, niente gestione del bot.
 - **Tetto di invii:** 200 al giorno per connessione (giorno UTC). Oltre, Connect risponde `429 n8n_daily_send_limit_reached` e non accoda nulla. Oggi si cambia solo nel database (`n8n_connections.daily_send_limit`).
 - Al massimo 5 webhook (Trigger attivi) per connessione.
@@ -167,6 +182,7 @@ Dalla specifica, §8. Leggi prima di collegare un numero vero.
 | **Lettura delle conversazioni:** dati di terzi su larga scala | spenta di default, consenso a parte, solo l'archivio della connessione, solo testo, a pagine, registrata; non disponibile agli agenti AI | accendila solo se serve; revoca quando non serve più; se un workflow passa i testi letti a un agente AI che può inviare, accendi Reply Only to the Sender |
 | **Prompt injection:** un interlocutore scrive un testo che manovra un agente AI | opzione Reply Only to the Sender | accendila; non far compilare il destinatario al modello; non dare all'agente strumenti di lettura |
 | **Catena di fornitura npm** | nessuna dipendenza a runtime; pubblicazione solo da GitHub Actions con provenienza | installa solo da fonte nota |
+| **Abbonamenti di tutti i clienti** su un server n8n | spento di default, consenso a parte, solo amministratori, ruolo ricontrollato a ogni consegna, nessun dato di carta | accendilo solo su un n8n tuo; revoca quando non serve più |
 | **Log di n8n:** le esecuzioni conservano testi e numeri | — | riduci la conservazione (`EXECUTIONS_DATA_MAX_AGE`), salva solo gli errori |
 | **n8n non raggiungibile:** eventi persi dopo i tentativi | — | vedi § 2, Raggiungibilità |
 

@@ -83,6 +83,14 @@ const MESSAGES: Record<string, Entry> = {
 		kind: 'scope_missing',
 		text: 'This connection does not have the scope required for this action. Create a connection with the right scopes.',
 	},
+	n8n_billing_not_granted: {
+		kind: 'scope_missing',
+		text: 'This connection cannot receive subscription events. An EULAB Connect admin must create a connection with the billing scope.',
+	},
+	n8n_billing_admin_required: {
+		kind: 'scope_missing',
+		text: 'Subscription events stop because whoever created this connection is no longer an EULAB Connect admin.',
+	},
 	scope_missing: {
 		kind: 'scope_missing',
 		text: 'This connection does not have the scope required for this action.',

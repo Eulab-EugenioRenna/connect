@@ -1,10 +1,14 @@
 # n8n-nodes-eulab-connect
 
-n8n community nodes for **EULAB Connect**: start a workflow when a WhatsApp event reaches EULAB Connect, send WhatsApp messages from a workflow and read conversations (read only, text only).
+n8n community nodes for **EULAB Connect**: start a workflow when a WhatsApp event reaches EULAB Connect or a customer subscription changes, send WhatsApp messages from a workflow and read conversations (read only, text only).
 
-> **Version 0.3.0.** The package contains the *EULAB Connect API* credential and the **EULAB Connect Trigger** and **EULAB Connect** (actions) nodes. It is not published on npm.
+> **Version 0.4.0.** The package contains the *EULAB Connect API* credential and the **EULAB Connect Trigger** and **EULAB Connect** (actions) nodes. It is not published on npm.
 >
 > The provisional package name is `n8n-nodes-eulab-connect` (it may become `@eulab/n8n-nodes-connect`).
+
+## Subscription events
+
+**Subscription Updated** (`billing.subscription.updated`) starts the workflow at every change of a subscription paid through EULAB Connect, **of every customer and application**. It needs a connection with the `n8n.billing` scope, which only an EULAB Connect administrator can create; the role is checked again at every delivery. No card data is sent. Fields: [OUTPUT.md](nodes/EulabConnectTrigger/OUTPUT.md).
 
 ## Operations of the EULAB Connect node
 
@@ -40,8 +44,8 @@ npm install n8n-nodes-eulab-connect
 
 ```sh
 cd packages/n8n-nodes-eulab-connect
-npm ci && npm run build && npm pack      # creates n8n-nodes-eulab-connect-0.3.0.tgz
-cd ~/.n8n/nodes && npm install /path/to/n8n-nodes-eulab-connect-0.3.0.tgz
+npm ci && npm run build && npm pack      # creates n8n-nodes-eulab-connect-0.4.0.tgz
+cd ~/.n8n/nodes && npm install /path/to/n8n-nodes-eulab-connect-0.4.0.tgz
 ```
 
 Requirements: n8n with community nodes enabled (`N8N_COMMUNITY_PACKAGES_ENABLED=true`, the default) and Node.js 20.15 or later.

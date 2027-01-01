@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 // @ts-ignore JavaScript harness
 import {automationFixture} from './automation-fixture.mjs';
 import {createConnectionSchema,DEFAULT_N8N_SCOPES} from '../apps/api/src/n8n/connection.service.js';
-import {authorName,canRead,createConnectionBody,phone} from '../apps/web/src/n8n-connection-data.js';
+import {authorName,canBill,canRead,createConnectionBody,phone} from '../apps/web/src/n8n-connection-data.js';
 
 const ids=['00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002'] as const;
 
@@ -24,6 +24,16 @@ test('pagina n8n: la lettura delle conversazioni è spenta di default e vuole il
  const read=createConnectionSchema.parse(createConnectionBody(...ids,'30',true,{wanted:true,consent:true}));
  assert.deepEqual(read.scopes,[...DEFAULT_N8N_SCOPES,'n8n.read'].sort());
  assert.equal(canRead({scopes:read.scopes} as any),true);assert.equal(canRead({scopes:[...DEFAULT_N8N_SCOPES]} as any),false);
+});
+
+test('pagina n8n: gli abbonamenti sono spenti di default, con consenso proprio, e convivono con la lettura',()=>{
+ assert.equal('scopes' in createConnectionBody(...ids,'30',true,undefined,{wanted:false,consent:true}),false);
+ assert.equal(createConnectionSchema.safeParse(createConnectionBody(...ids,'30',true,undefined,{wanted:true,consent:false})).success,false);
+ const billing=createConnectionSchema.parse(createConnectionBody(...ids,'30',true,undefined,{wanted:true,consent:true}));
+ assert.deepEqual(billing.scopes,[...DEFAULT_N8N_SCOPES,'n8n.billing'].sort());
+ assert.equal(canBill({scopes:billing.scopes} as any),true);assert.equal(canBill({scopes:[...DEFAULT_N8N_SCOPES]} as any),false);
+ const both=createConnectionSchema.parse(createConnectionBody(...ids,'30',true,{wanted:true,consent:true},{wanted:true,consent:true}));
+ assert.deepEqual(both.scopes,[...DEFAULT_N8N_SCOPES,'n8n.billing','n8n.read'].sort());
 });
 
 test('pagina n8n: creazione contro il backend, consenso in audit, tabella con numero e autore veri',async()=>{

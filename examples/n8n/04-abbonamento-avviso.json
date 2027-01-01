@@ -1,0 +1,129 @@
+{
+  "id": "eulabBilling04",
+  "name": "EULAB Connect · pagamento fallito o abbonamento in scadenza → avviso",
+  "nodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000401",
+      "name": "Leggimi",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -80
+      ],
+      "parameters": {
+        "content": "## Abbonamento: avviso su WhatsApp\nParte a ogni cambio di abbonamento di **qualunque cliente** e avvisa un solo numero interno quando:\n- un pagamento non è andato a buon fine (`payment_failed`);\n- un cliente ha disdetto e l'abbonamento sta per scadere (`cancel_scheduled`).\n\n1. La connessione in Connect va creata con «abbonamenti» acceso (solo un amministratore).\n2. Scegli la credenziale «EULAB Connect API» nei due nodi.\n3. In «Avvisa» sostituisci `SOSTITUISCI…` con il numero o il gruppo che riceve l'avviso.\n\nLa chiave di idempotenza è l'id dell'evento: una riconsegna non manda un secondo messaggio.",
+        "width": 440,
+        "height": 380
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000402",
+      "name": "Abbonamento aggiornato",
+      "type": "n8n-nodes-eulab-connect.eulabConnectTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "events": [
+          "billing.subscription.updated"
+        ],
+        "options": {}
+      },
+      "webhookId": "00000000-0000-4000-8000-0000000000a4"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000403",
+      "name": "Da avvisare?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.reason }}",
+              "rightValue": "payment_failed",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "c2",
+              "leftValue": "={{ $json.reason }}",
+              "rightValue": "cancel_scheduled",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000404",
+      "name": "Avvisa",
+      "type": "n8n-nodes-eulab-connect.eulabConnect",
+      "typeVersion": 1,
+      "position": [
+        520,
+        -100
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "replyOnly": false,
+        "chatId": "SOSTITUISCI-numero-o-gruppo",
+        "text": "={{ $json.reason === 'payment_failed' ? 'Pagamento non riuscito' : 'Abbonamento in scadenza' }}\nApp: {{ $json.appId }}\nAzienda: {{ $json.localTenantId || $json.customerId }}\nPiano: {{ $json.plan || 'non indicato' }}\nStato: {{ $json.status }}\nFine periodo: {{ $json.currentPeriodEnd ? $json.currentPeriodEnd.slice(0, 10) : 'non indicata' }}",
+        "additionalFields": {
+          "idempotencyKey": "={{ 'abbonamento-' + $json.eventId }}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Abbonamento aggiornato": {
+      "main": [
+        [
+          {
+            "node": "Da avvisare?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Da avvisare?": {
+      "main": [
+        [
+          {
+            "node": "Avvisa",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

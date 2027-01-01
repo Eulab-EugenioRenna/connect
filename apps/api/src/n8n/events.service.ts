@@ -11,19 +11,44 @@ import {N8N_SCOPE_FUNCTIONS,type N8nContext} from './connection.service.js';
 import {seal,secret} from '../security.js';
 import {parse,uuid} from '../validation.js';
 
+export const BILLING_EVENT='billing.subscription.updated';
+
+/**
+ * Abbonamento verso n8n (EUL-2932), indipendente dal webhook di billing dell'app. Non ha sessione né numero: l'evento si
+ * registra sull'installazione di ogni connessione che ascolta con `n8n.billing`, così la busta è quella degli altri eventi
+ * e le installazioni dei clienti non accumulano nulla. Senza ascoltatori non si scrive niente.
+ */
+export async function emitN8nBilling(tx:{query:(sql:string,params?:unknown[])=>Promise<{rows:any[]}>},payload:{reason:string;subscription:unknown}){
+ const listeners=(await tx.query(`SELECT w.id AS endpoint_id,w.installation_id FROM n8n_subscriptions s
+  JOIN n8n_connections c ON c.id=s.connection_id JOIN webhook_endpoints w ON w.id=s.endpoint_id
+  WHERE s.deleted_at IS NULL AND w.enabled AND $1=ANY(s.event_kinds) AND c.revoked_at IS NULL AND c.expires_at>clock_timestamp()
+   AND c.scopes ? 'n8n.billing' ORDER BY w.installation_id,c.id`,[BILLING_EVENT])).rows;
+ const events=new Map<string,string>();
+ for(const {endpoint_id,installation_id} of listeners){
+  let eventId=events.get(installation_id);
+  if(!eventId){
+   events.set(installation_id,eventId=randomUUID());
+   await tx.query('INSERT INTO events(id,installation_id,session_id,kind,payload) VALUES($1,$2,null,$3,$4)',[eventId,installation_id,BILLING_EVENT,JSON.stringify(payload)]);
+  }
+  await tx.query('INSERT INTO deliveries(id,event_id,endpoint_id) VALUES($1,$2,$3)',[randomUUID(),eventId,endpoint_id]);
+ }
+}
+
 /** Authorize the stored author before every attempt; return only a non-sensitive denial reason. */
-export async function n8nWebhookDenial(db:Database,automations:Pick<AutomationService,'current'>,endpointId:string,eventId:string):Promise<string|null>{
+export async function n8nWebhookDenial(db:Database,automations:Pick<AutomationService,'current'|'connectAdmin'>,endpointId:string,eventId:string):Promise<string|null>{
  const args=[endpointId,eventId];
  const [connection]=await db.query('SELECT id,app_id,installation_id,actor,expires_at FROM n8n_webhook_connection($1,$2)',args);
  if(!connection)return 'n8n_subscription_inactive';
  const rights=await automations.current({...connection,functions:N8N_SCOPE_FUNCTIONS['n8n.events']});
  if(!rights.allowed)return rights.reason;
+ const [event]=await db.query('SELECT kind FROM events WHERE id=$1',[eventId]);
+ if(event?.kind===BILLING_EVENT&&!await automations.connectAdmin(connection.actor))return 'n8n_billing_admin_required';
  // The identity check may involve network I/O. Re-read lifecycle and archive after it completes.
  const active=await db.query('SELECT 1 FROM n8n_webhook_connection($1,$2)',args);
  return active.length?null:'n8n_subscription_inactive';
 }
 
-const kinds=['message.received','message.interactive_response','message.sent','message.ack','bot.step','bot.completed',SESSION_EVENT] as const;
+const kinds=['message.received','message.interactive_response','message.sent','message.ack','bot.step','bot.completed',SESSION_EVENT,BILLING_EVENT] as const;
 const subscriptionInput=z.object({
  url:z.string().min(1).max(2048),
  events:z.array(z.enum(kinds)).min(1).max(kinds.length).default(['message.received']),
@@ -55,11 +80,14 @@ const connectionLock=`SELECT 1 FROM n8n_connections
 
 /** Uses the ordinary webhook endpoint (including its encrypted signing secret) and adds only n8n metadata. */
 export class N8nEventsService {
- constructor(private readonly db:Database){}
+ constructor(private readonly db:Database,private readonly connectAdmin:(actor:string)=>Promise<boolean>){}
 
  async subscribe(ctx:N8nContext,body:unknown){
   const input=parse(subscriptionInput,body);
   if(input.archiveId&&input.archiveId.toLowerCase()!==ctx.archiveId)throw new ForbiddenException('archive_scope_mismatch');
+  const billing=input.events.includes(BILLING_EVENT);
+  if(billing&&!ctx.scopes.includes('n8n.billing'))throw new ForbiddenException('n8n_billing_not_granted');
+  if(billing&&!await this.connectAdmin(ctx.actor))throw new ForbiddenException('n8n_billing_admin_required');
   const url=await webhookUrl(input.url);
   return this.db.transaction(async tx=>{
    if(!(await tx.query(connectionLock,[ctx.connectionId])).rows.length)throw new ForbiddenException('n8n_connection_inactive');

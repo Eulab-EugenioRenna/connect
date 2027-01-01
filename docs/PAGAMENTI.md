@@ -258,6 +258,8 @@ Corpo:
 
 `reason` è solo informativo (per messaggi ed email del prodotto): `checkout_completed`, `renewed`, `payment_failed`, `plan_changed`, `cancel_scheduled`, `cancel_reverted`, `canceled`, `reactivated`, `paused`, `resumed`, `contract`. **La logica del prodotto non deve dipendere da `reason`**, solo da `subscription`.
 
+Lo stesso cambio arriva, come evento a parte, alle connessioni n8n con ambito `n8n.billing` ([N8N.md](N8N.md)): stesso `payload`, ma `installationId` è quello della connessione. Non dipende dal webhook della sorgente e non lo sostituisce.
+
 Cosa fa il prodotto quando riceve l'evento:
 
 1. verifica la firma; se non torna, `401`;

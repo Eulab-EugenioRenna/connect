@@ -7,15 +7,20 @@ export type Connection={id:string;installationId:string;archiveId:string;number:
 /** La scelta «lettura delle conversazioni»: spenta finché l'amministratore non la accende e ne accetta il testo. */
 export type ReadChoice={wanted:boolean;consent:boolean};
 export const NO_READ:ReadChoice={wanted:false,consent:false};
-const SCOPES_WITH_READ=['n8n.events','n8n.send','n8n.verify','n8n.read'];
+const BASE_SCOPES=['n8n.events','n8n.send','n8n.verify'];
+/** La scelta «abbonamenti di tutti i clienti» (EUL-2932): stessa forma della lettura, consenso suo. */
+export type BillingChoice={wanted:boolean;consent:boolean};
+export const NO_BILLING:BillingChoice={wanted:false,consent:false};
 
 /**
  * Corpo di «Crea connessione». `consent` è la casella spuntata dall'amministratore: il backend la pretende e la registra.
- * Senza lettura non si mandano ambiti (valgono i predefiniti); con la lettura serve anche il suo consenso.
+ * Senza lettura né abbonamenti non si mandano ambiti (valgono i predefiniti); ciascuno vuole anche il suo consenso.
  */
-export const createConnectionBody=(installationId:string,archiveId:string,days:string,consent:boolean,read:ReadChoice=NO_READ)=>({installationId,archiveId,expiresInDays:Number(days),consent,
- ...(read.wanted?{scopes:SCOPES_WITH_READ,readConsent:read.consent}:{})});
+export const createConnectionBody=(installationId:string,archiveId:string,days:string,consent:boolean,read:ReadChoice=NO_READ,billing:BillingChoice=NO_BILLING)=>({installationId,archiveId,expiresInDays:Number(days),consent,
+ ...(read.wanted||billing.wanted?{scopes:[...BASE_SCOPES,...(read.wanted?['n8n.read']:[]),...(billing.wanted?['n8n.billing']:[])]}:{}),
+ ...(read.wanted?{readConsent:read.consent}:{}),...(billing.wanted?{billingConsent:billing.consent}:{})});
 export const canRead=(c:Connection)=>!!c.scopes?.includes('n8n.read');
+export const canBill=(c:Connection)=>!!c.scopes?.includes('n8n.billing');
 
 export const phone=(v:string|null|undefined)=>v?(v.startsWith('+')?v:'+'+v):'Numero non indicato';
 

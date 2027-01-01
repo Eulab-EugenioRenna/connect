@@ -21,6 +21,8 @@ http.createServer(async(req,res)=>{
   catch{return json(200,{active:false});}
  }
  if(url.pathname.endsWith('/token'))return json(200,{access_token:'e2e-service-token',expires_in:3600});
+ // Il ruolo che Connect rilegge a ogni consegna degli abbonamenti.
+ if(url.pathname===`/admin/realms/eulab/users/${ACTOR}/role-mappings/realm/composite`)return json(200,[{id:'eulab-admin',name:'eulab-admin'}]);
  const user=url.pathname.match(/\/admin\/realms\/eulab\/users\/([^/]+)$/)?.[1];
  if(user)return user===ACTOR?json(200,{id:ACTOR,username:'e2e-author',enabled:true}):json(404,{});
  json(404,{});

@@ -57,5 +57,8 @@ Extra fields of the other events:
 | `message.ack`                  | `providerId`, `ack`, `deliveryStatus` (`error`, `pending`, `sent`, `delivered`, `read`, `played`) |
 | `bot.step`, `bot.completed`    | `botNodeId`, `botRevision`, `answers`, `outcome`, `outboxId`                                      |
 | `session.state`                | `sessionState` (`connected`, `qr`, `disconnected`, `closed`); no chat                             |
+| `billing.subscription.updated` | `reason`, `appId`, `customerId`, `localTenantId`, `plan`, `status`, `access`, `currentPeriodEnd`, `cancelAtPeriodEnd`; no chat, no session |
+
+`billing.subscription.updated` covers **every customer** and needs the `n8n.billing` scope. Here `installationId` is the one of the connection: identify the customer with `customerId` or `localTenantId`. `reason` is one of `checkout_completed`, `renewed`, `payment_failed`, `plan_changed`, `cancel_scheduled`, `cancel_reverted`, `canceled`, `reactivated`, `paused`, `resumed`, `contract`, `updated`. The whole subscription object is in `payload.subscription`; it carries no card data.
 
 To answer whoever wrote, the **EULAB Connect** node reads `payload.chatId`.

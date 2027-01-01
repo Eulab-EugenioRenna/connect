@@ -10,6 +10,8 @@ export async function automationFixture(settings={}){
  process.env.OIDC_IDENTITY_ADMIN_SECRET='synthetic-provider-service-secret';
  const providerUsers=new Map([[actor,{id:actor,enabled:true}],['synthetic-other-author',{id:'synthetic-other-author',enabled:true}]]);
  let identityUnavailable=false,beforeProviderRead=async()=>{};
+ // Ruoli realm nel provider: serve a `n8n.billing`, che li rilegge a ogni consegna.
+ const providerRoles=new Map([[actor,['eulab-admin']]]);
  const providerFetch=globalThis.fetch;
  globalThis.fetch=async(input,options={})=>{
   const url=String(input),params=new URLSearchParams(options.body||'');
@@ -17,6 +19,7 @@ export async function automationFixture(settings={}){
   if(url.startsWith(h.issuer.replace('/realms/','/admin/realms/')+'/users/')){
    assert.equal(options.method,'GET');if(identityUnavailable)return Response.json({},{status:503});
    await beforeProviderRead();
+   if(url.endsWith('/role-mappings/realm/composite'))return Response.json((providerRoles.get(decodeURIComponent(url.split('/').at(-4)))||[]).map(name=>({id:name,name})));
    const user=providerUsers.get(decodeURIComponent(url.split('/').at(-1)));return Response.json(user||{},{status:user?200:404});
   }
   return providerFetch(input,options);
@@ -46,5 +49,5 @@ export async function automationFixture(settings={}){
  const delegated={...server,'X-Connect-Delegation':grant.credential};
  const message={purpose:input.purpose,sessionId:session,payload:{kind:'text',to:'15550000002@c.us',text:'Synthetic appointment reminder'}};
  const send=(body=message,key='synthetic-message-001',headers=delegated,id=grant.delegation.id)=>h.request(root+`/delegations/${id}/messages`,'POST',body,{...headers,'Idempotency-Key':key});
- return {...h,q,providerUsers,setBeforeProviderRead:fn=>{beforeProviderRead=fn;},setIdentityUnavailable:v=>{identityUnavailable=v;},customer,installation,otherInstallation,archive,session,role,actor,secret,personal,server,delegated,root,input,create,grant,message,send};
+ return {...h,q,providerUsers,providerRoles,setBeforeProviderRead:fn=>{beforeProviderRead=fn;},setIdentityUnavailable:v=>{identityUnavailable=v;},customer,installation,otherInstallation,archive,session,role,actor,secret,personal,server,delegated,root,input,create,grant,message,send};
 }

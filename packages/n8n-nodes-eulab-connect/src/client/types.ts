@@ -51,6 +51,7 @@ export type N8nEventKind =
 	| 'message.received'
 	| 'message.interactive_response'
 	| 'message.sent'
+	| 'billing.subscription.updated'
 	| 'message.ack'
 	| 'bot.step'
 	| 'bot.completed'
@@ -81,7 +82,8 @@ export interface N8nSubscription {
 export interface N8nEvent<T = unknown> {
 	id: string;
 	installationId: string;
-	sessionId: string;
+	/** `null` per gli eventi che non nascono da una sessione WhatsApp (abbonamenti). */
+	sessionId: string | null;
 	kind: string;
 	createdAt: string;
 	payload: T;

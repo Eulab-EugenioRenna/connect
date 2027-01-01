@@ -86,13 +86,15 @@ export function toOutput(event: N8nEvent): IDataObject {
 	const isMessage = kind === 'message.received' || kind === 'message.interactive_response';
 	const isBot = kind === 'bot.step' || kind === 'bot.completed';
 	const isAck = kind === 'message.ack';
+	const isBilling = kind === 'billing.subscription.updated';
+	const subscription = object(payload.subscription);
 
 	const fields: Record<string, unknown> = {
 		eventId: event.id,
 		event: kind,
 		createdAt: event.createdAt,
 		installationId: event.installationId,
-		sessionId: event.sessionId,
+		sessionId: event.sessionId ?? undefined,
 		archiveId: payload.archiveId ?? undefined,
 		chatId,
 		isGroup: chatId ? isGroup(chatId) : undefined,
@@ -119,6 +121,16 @@ export function toOutput(event: N8nEvent): IDataObject {
 		answers: isBot ? payload.answers : undefined,
 		outcome: isBot ? (payload.outcome ?? undefined) : undefined,
 		sessionState: kind === 'session.state' ? payload.state : undefined,
+		// Abbonamenti: i campi per decidere; l'oggetto intero è in `payload.subscription`.
+		reason: isBilling ? payload.reason : undefined,
+		appId: isBilling ? subscription.appId : undefined,
+		customerId: isBilling ? subscription.customerId : undefined,
+		localTenantId: isBilling ? subscription.localTenantId : undefined,
+		plan: isBilling ? subscription.plan : undefined,
+		status: isBilling ? subscription.status : undefined,
+		access: isBilling ? subscription.access : undefined,
+		currentPeriodEnd: isBilling ? subscription.currentPeriodEnd : undefined,
+		cancelAtPeriodEnd: isBilling ? subscription.cancelAtPeriodEnd : undefined,
 		// Il nodo «EULAB Connect» risponde a `payload.chatId`: lo si garantisce anche per invii e consegne.
 		payload: chatId ? { ...payload, chatId } : payload,
 	};

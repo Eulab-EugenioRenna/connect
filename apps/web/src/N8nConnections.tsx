@@ -1,6 +1,6 @@
 import React,{useEffect,useMemo,useState} from 'react';
 import type {ConnectBrowser,WhatsAppArchive} from '../../../packages/sdk/src/browser';
-import {authorName,canRead,createConnectionBody,NO_READ,phone,type Connection,type ReadChoice} from './n8n-connection-data';
+import {authorName,canBill,canRead,createConnectionBody,NO_BILLING,NO_READ,phone,type BillingChoice,type Connection,type ReadChoice} from './n8n-connection-data';
 import {N8nNumber} from './N8nNumber';
 
 /**
@@ -51,6 +51,7 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
  const [connections,setConnections]=useState<Connection[]|null>(null),[simulated,setSimulated]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const [installationId,setInstallationId]=useState(''),[archives,setArchives]=useState<WhatsAppArchive[]>([]),[archiveId,setArchiveId]=useState(''),[days,setDays]=useState('90'),[consent,setConsent]=useState(false);
  const [read,setRead]=useState<ReadChoice>(NO_READ),[readEnabled,setReadEnabled]=useState(false);
+ const [billing,setBilling]=useState<BillingChoice>(NO_BILLING);
  const [manual,setManual]=useState(false),[chosen,setChosen]=useState<WhatsAppArchive|null>(null);
  const [issued,setIssued]=useState<Issued|null>(null),[copied,setCopied]=useState(false),[saved,setSaved]=useState(false),[confirm,setConfirm]=useState<{id:string;kind:'rotate'|'revoke'}|null>(null);
  const [subs,setSubs]=useState<Subscription[]>([]),[deliveries,setDeliveries]=useState<Delivery[]>([]),[watchError,setWatchError]=useState('');
@@ -99,17 +100,17 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
   setIssued({connectionId:id,connectionString:string,expiresAt:result.expiresAt??result.connection?.expiresAt??connection?.expiresAt??null,rotated,archiveNumber:fallback.archiveNumber});setCopied(false);setSaved(false);
  }
  async function create(){
-  if(!installationId||!archiveId||!consent||(read.wanted&&!read.consent))return;setBusy(true);setError('');
+  if(!installationId||!archiveId||!consent||(read.wanted&&!read.consent)||(billing.wanted&&!billing.consent))return;setBusy(true);setError('');
   const archive=manual||simulated?archives.find(a=>a.id===archiveId):chosen;
   try{
    if(simulated){
-    const now=Date.now(),id='c-sim-'+(Math.random().toString(36).slice(2,8)),c:Connection={id,installationId,archiveId,number:phone(archive?.number),createdAt:new Date(now).toISOString(),expiresAt:new Date(now+Number(days)*DAY).toISOString(),lastUsedAt:null,revokedAt:null,actor:'Amministrazione EULAB',scopes:read.wanted?['n8n.read']:[]};
+    const now=Date.now(),id='c-sim-'+(Math.random().toString(36).slice(2,8)),c:Connection={id,installationId,archiveId,number:phone(archive?.number),createdAt:new Date(now).toISOString(),expiresAt:new Date(now+Number(days)*DAY).toISOString(),lastUsedAt:null,revokedAt:null,actor:'Amministrazione EULAB',scopes:[...(read.wanted?['n8n.read']:[]),...(billing.wanted?['n8n.billing']:[])]};
     sim.connections=[c,...(sim.connections||[])];setConnections([...sim.connections]);present(c,{id,secret:randomSecret(),expiresAt:c.expiresAt},false,{archiveNumber:c.number});
    }else{
-    const result=await sdk.request<Row>('/v1/admin/n8n-connections','POST',createConnectionBody(installationId,archiveId,days,consent,read));
+    const result=await sdk.request<Row>('/v1/admin/n8n-connections','POST',createConnectionBody(installationId,archiveId,days,consent,read,billing));
     present(null,result,false,{archiveNumber:phone(archive?.number)});await load();
    }
-   setConsent(false);setRead(NO_READ);if(manual||simulated)setArchiveId(archives.length===1?archiveId:'');
+   setConsent(false);setRead(NO_READ);setBilling(NO_BILLING);if(manual||simulated)setArchiveId(archives.length===1?archiveId:'');
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
  async function rotate(c:Connection){
@@ -135,7 +136,7 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
  }
 
  if(!connections)return error?<div className="error">{error}</div>:<div className="loading">Carico le connessioni n8n…</div>;
- const canCreate=!!installationId&&!!archiveId&&consent&&(!read.wanted||read.consent)&&!busy;
+ const canCreate=!!installationId&&!!archiveId&&consent&&(!read.wanted||read.consent)&&(!billing.wanted||billing.consent)&&!busy;
  return <>
   {simulated&&<div className="notice" role="status"><strong>Dati simulati.</strong> Il servizio delle connessioni n8n non è ancora attivo su questo server: ciò che vedi e crei qui è di prova, non esiste nulla in Connect e la stringa generata non funziona in n8n.</div>}
   {error&&<div role="alert" className="error">{error}</div>}
@@ -174,6 +175,13 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
       <label className="wa-check"><input type="checkbox" checked={read.consent} onChange={e=>setRead({wanted:true,consent:e.target.checked})}/>Ho capito e autorizzo il mio server n8n a leggere le conversazioni di questo WhatsApp</label>
      </>}
     </fieldset>
+    <fieldset className="wa-choose mt"><legend>Licenze e pagamenti (facoltativi)</legend>
+     <label className="wa-check"><input type="checkbox" checked={billing.wanted} onChange={e=>setBilling({wanted:e.target.checked,consent:false})}/>Avvisa n8n quando cambia un abbonamento</label>
+     {billing.wanted&&<>
+      <p className="small mt">n8n riceverà ogni cambio di abbonamento di <strong>tutti i clienti, di tutte le app</strong>, non solo di questa installazione: codice del cliente e dell’azienda, piano, stato, scadenza e importo dell’ultimo pagamento. Nessun dato di carta. Serve essere amministratore di Connect: se chi crea la connessione smette di esserlo, gli avvisi si fermano.</p>
+      <label className="wa-check"><input type="checkbox" checked={billing.consent} onChange={e=>setBilling({wanted:true,consent:e.target.checked})}/>Ho capito e autorizzo l’invio degli abbonamenti di tutti i clienti al mio server n8n</label>
+     </>}
+    </fieldset>
     <div className="card-foot"><button className="btn primary" disabled={!canCreate}>{busy?'Creazione…':'Crea connessione'}</button></div>
    </form>
   </section>
@@ -183,7 +191,7 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
    <p className="muted mt-title">La stringa non si può rivedere. «Ruota» ne crea una nuova e disattiva subito la vecchia; «Revoca» chiude la connessione.</p>
    <div className="table-wrap mt"><table><thead><tr><th>Numero e installazione</th><th>Stato</th><th>Scadenza</th><th>Ultimo uso</th><th/></tr></thead><tbody>
     {connections.map(c=>{const [text,tone]=status(c),pending=confirm?.id===c.id?confirm.kind:null,author=authorName(c.actor,identities);return <tr key={c.id}>
-     <td className="title-cell">{phone(c.number)}<small>{installationLabel(c.installationId)}</small>{canRead(c)&&<small className="feature-desc">Legge anche le conversazioni</small>}{author&&<small className="feature-desc">Creata da {author} · {day(c.createdAt)}</small>}</td>
+     <td className="title-cell">{phone(c.number)}<small>{installationLabel(c.installationId)}</small>{canRead(c)&&<small className="feature-desc">Legge anche le conversazioni</small>}{canBill(c)&&<small className="feature-desc">Riceve gli abbonamenti di tutti i clienti</small>}{author&&<small className="feature-desc">Creata da {author} · {day(c.createdAt)}</small>}</td>
      <td data-label="Stato"><span className={`badge ${tone}`}><span className="dot"/>{text}</span></td>
      <td data-label="Scadenza">{c.revokedAt?<>Revocata il {day(c.revokedAt)}</>:day(c.expiresAt)}</td>
      <td data-label="Ultimo uso">{c.lastUsedAt?stamp(c.lastUsedAt):'Mai usata'}</td>

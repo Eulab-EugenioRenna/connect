@@ -28,6 +28,7 @@ async function fixture(){
  try{
   await h.pg.exec(await readFile('infra/postgres/027-n8n-connections.sql','utf8'));
   await h.pg.exec(await readFile(migration,'utf8'));
+  await h.pg.exec(await readFile('infra/postgres/036-n8n-billing.sql','utf8'));
   const admin={Authorization:'Bearer '+await h.token(h.actor,['eulab-admin'])};
   const connect=async()=>{
    const result=await h.request('/v1/admin/n8n-connections','POST',{installationId:h.installation,archiveId:h.archive,consent:true},admin);
@@ -67,7 +68,8 @@ test('n8n subscriptions: strict validation, DNS controls, ownership, secrets, re
   lookup.mock.restore();
   for(const url of ['http://93.184.216.34','https://93.184.216.34:444','https://user@93.184.216.34','https://127.0.0.1','https://[::1]','https://93.184.216.34/#fragment'])
    assert.equal((await c.subscribe({url})).status,400,url);
-  assert.equal((await c.subscribe({url:publicUrl(),events:['billing.subscription.updated']})).status,400);
+  assert.equal((await c.subscribe({url:publicUrl(),events:['billing.unknown']})).status,400);
+  assert.equal((await c.subscribe({url:publicUrl(),events:['billing.subscription.updated']})).status,403,'serve n8n.billing');
   assert.equal((await c.subscribe({url:publicUrl(),events:[]})).status,400);
   assert.equal((await c.subscribe({url:publicUrl(),archiveId:randomUUID()})).status,403);
   const first=await c.subscribe({url:publicUrl(),archiveId:h.archive});assert.equal(first.status,201,first.text);
