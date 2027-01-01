@@ -22,7 +22,7 @@ export class EulabConnect implements INodeType {
 		version: [1],
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
 		usableAsTool: true,
-		description: 'Send WhatsApp messages and check delivery through EULAB Connect',
+		description: 'Send WhatsApp messages, check delivery and read conversations through EULAB Connect',
 		defaults: { name: 'EULAB Connect' },
 		inputs: [NodeConnectionTypes.Main],
 		outputs: [NodeConnectionTypes.Main],
@@ -83,7 +83,15 @@ export class EulabConnect implements INodeType {
 			} catch (error) {
 				const failure = describeFailure(error, operation);
 				if (this.continueOnFail()) {
-					returnData.push({ json: failure.json, pairedItem: { item: itemIndex } });
+					// `error` sull'elemento: senza, n8n manda un errore con più campi sull'uscita «riuscito».
+					returnData.push({
+						json: failure.json,
+						error: new NodeOperationError(this.getNode(), failure.message, {
+							itemIndex,
+							description: failure.description,
+						}),
+						pairedItem: { item: itemIndex },
+					});
 					continue;
 				}
 				throw new NodeOperationError(this.getNode(), failure.message, {

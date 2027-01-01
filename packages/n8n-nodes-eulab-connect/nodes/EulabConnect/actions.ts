@@ -91,6 +91,45 @@ export async function recipientList(
 	return Array.isArray(recipients) ? recipients : [];
 }
 
+/** Legge pagina dopo pagina (al massimo 100 per volta) finché non ne ha `wanted` o sono finite. */
+async function pages(
+	wanted: number,
+	page: (limit: number, after?: string) => Promise<{ rows: unknown; cursor: unknown }>,
+): Promise<IDataObject[]> {
+	const found: IDataObject[] = [];
+	let after: string | undefined;
+	do {
+		const { rows, cursor } = await page(Math.min(100, wanted - found.length), after);
+		if (!Array.isArray(rows)) {
+			throw connectError({
+				kind: 'unexpected_response',
+				message: 'Unexpected answer from EULAB Connect. Check the server address in the credential.',
+			});
+		}
+		found.push(...(rows as IDataObject[]));
+		// Un cursore che non avanza, o una pagina vuota, non deve far girare il nodo all'infinito.
+		after = rows.length && typeof cursor === 'string' && cursor !== after ? cursor : undefined;
+	} while (after && found.length < wanted);
+	return found;
+}
+
+/** Il numero letto è quello della connessione: lo dice Connect, non lo sceglie il workflow. */
+async function ownArchive(client: EulabConnectClient): Promise<string> {
+	const { archiveId } = answer(await client.me());
+	if (!archiveId) {
+		throw connectError({
+			kind: 'unexpected_response',
+			message: 'EULAB Connect did not say which number this connection reads.',
+		});
+	}
+	return archiveId;
+}
+
+function howMany(context: IExecuteFunctions, itemIndex: number): number {
+	if (context.getNodeParameter('returnAll', itemIndex, false) === true) return Infinity;
+	return Math.max(1, Math.floor(Number(context.getNodeParameter('limit', itemIndex, 50)) || 50));
+}
+
 export interface Operation {
 	/** Chiave del messaggio a cui si riferisce l'operazione: va riportata anche quando fallisce. */
 	idempotencyKey?: string;
@@ -104,7 +143,40 @@ export function prepareOperation(context: IExecuteFunctions, itemIndex: number):
 	const resource = context.getNodeParameter('resource', itemIndex) as string;
 	const operation = context.getNodeParameter('operation', itemIndex) as string;
 
+	// La lettura non è uno strumento per agenti AI: la variante «tool» del nodo la rifiuta prima di ogni richiesta.
+	if (resource === 'conversation' && context.getNode().type.endsWith('Tool')) {
+		throw invalid('Reading conversations is not available to AI agents: nothing was read.');
+	}
+
 	switch (`${resource}.${operation}`) {
+		case 'conversation.getAll': {
+			const wanted = howMany(context, itemIndex);
+			return {
+				sends: false,
+				async run(client) {
+					const archiveId = await ownArchive(client);
+					return pages(wanted, async (limit, after) => {
+						const page = answer(await client.listConversations(archiveId, { limit, after }));
+						return { rows: page.conversations, cursor: page.cursor };
+					});
+				},
+			};
+		}
+		case 'conversation.getMessages': {
+			const chatId = text(context, 'conversationId', itemIndex);
+			const wanted = howMany(context, itemIndex);
+			return {
+				sends: false,
+				async run(client) {
+					if (!chatId) throw invalid('The chat ID of the conversation is empty.');
+					const archiveId = await ownArchive(client);
+					return pages(wanted, async (limit, after) => {
+						const page = answer(await client.listMessages(archiveId, chatId, { limit, after }));
+						return { rows: page.messages, cursor: page.cursor };
+					});
+				},
+			};
+		}
 		case 'message.send': {
 			const extra = context.getNodeParameter('additionalFields', itemIndex, {}) as IDataObject;
 			const idempotencyKey = String(extra.idempotencyKey ?? '').trim();

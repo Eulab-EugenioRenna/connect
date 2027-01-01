@@ -30,14 +30,14 @@ const lastDelivery=async()=>(await q(`SELECT d.state,d.attempts,d.last_status,d.
 const hook=(path,body,headers={'x-prova':'solo-di-prova'})=>c.webhook(path,{method:'POST',body,headers});
 const EVENT_PATH='prova-invio';
 const operationText=result=>JSON.stringify(result);
-/** Chiama il template 2 quando Connect deve rifiutare: cosa vede il sistema esterno e perché l'esecuzione fallisce. */
+/** Chiama il template 2 quando Connect deve rifiutare: il sistema esterno riceve un codice di errore, mai un 200. */
 async function refused(ordine){
- const runs=(await c.executions(EVENT_FLOW)).length;
  const response=await hook(EVENT_PATH,{ordine,telefono:PRIVATE_CHAT});
- const run=await until('esecuzione del template 2',async()=>{const all=await c.executions(EVENT_FLOW);return all.length>runs&&all[0].stoppedAt&&all[0];});
- const {status,result}=await c.executionData(run.id);
- assert.equal(status,'error','il template 2 non risulta fallito');
- return {seen:`HTTP ${response.status}${response.body===''?' vuoto':' '+JSON.stringify(response.body)}`,message:result.error.message};
+ const seen=`HTTP ${response.status}${response.body===''?' vuoto':' '+JSON.stringify(response.body)}`;
+ assert(response.status>=400,'il template 2 risponde come se fosse riuscito: '+seen);
+ assert(response.body?.errore&&response.body?.messaggio,'risposta senza motivo: '+seen);
+ assert.equal(response.body.consegnaIncerta,false,seen);
+ return {status:response.status,code:response.body.errore,message:response.body.messaggio,seen};
 }
 
 await scenario('S01','Template 1: attivazione registra il webhook; messaggio in ingresso → workflow → una risposta',async()=>{
@@ -164,8 +164,10 @@ await scenario('S09','Tetto giornaliero della connessione: oltre il limite nessu
   let before=await count();
   const [last]=await c.operation([c.send(PRIVATE_CHAT,'ultimo consentito')]);assert.equal(last.state,'queued',operationText(last));await exactly(before,1,'ultimo consentito');
   before=await count();
-  const [over]=await c.operation([c.send(PRIVATE_CHAT,'oltre il tetto')]);assert.match(operationText(over),/n8n_daily_send_limit_reached|daily sending limit/);await quiet(before);
-  return `limite predefinito ${original}, abbassato a ${n+1} per la prova; il nodo mostra: «${over.error}»`;
+  const [over]=await c.operation([c.send(PRIVATE_CHAT,'oltre il tetto')]);
+  assert.equal(over.errorCode,'n8n_daily_send_limit_reached',operationText(over));assert.equal(over.errorKind,'daily_limit');assert.match(over.error,/daily sending limit/);
+  const external=await refused('T-0001');assert.deepEqual([external.status,external.code],[429,'n8n_daily_send_limit_reached']);await quiet(before);
+  return `limite predefinito ${original}, abbassato a ${n+1} per la prova; il nodo mostra: «${over.error}»; template 2: HTTP 429`;
  }finally{await q('UPDATE n8n_connections SET daily_send_limit=$2 WHERE id=$1',[state.connection,original]);}
 });
 
@@ -209,6 +211,81 @@ await scenario('S11','Flussi PDG importati: nodi riconosciuti, esecuzione manual
  return `${done.join(', ')}: gruppo di 18 cifre e testo corretti; spenti`;
 });
 
+/** Seconda connessione con la lettura scelta dall'admin, con la sua credenziale in n8n. */
+let reader;
+async function readingConnection(){
+ if(reader)return reader;
+ const created=await admin('POST','/v1/admin/n8n-connections',{installationId:state.installation,archiveId:state.archive,label:'lettura e2e',consent:true,readConsent:true,scopes:['n8n.events','n8n.send','n8n.verify','n8n.read']});
+ const connectionString=Buffer.from(JSON.stringify({apiUrl:'https://connect.e2e.test',connectionId:created.connection.id,secret:created.secret})).toString('base64');
+ const credential=(await rest('POST','/rest/credentials',{name:'EULAB Connect (lettura)',type:'eulabConnectApi',data:{connectionString}})).id;
+ return reader={connection:created.connection.id,credential};
+}
+const readAudits=connection=>q("SELECT action,detail FROM audit WHERE target=$1 AND action IN ('n8n.conversations.read','n8n.messages.read') ORDER BY id",[connection]);
+/** Esegue i passi del nodo con la credenziale indicata al posto di quella principale. */
+async function operationAs(credential,steps){
+ const original=state.credential;state.credential=credential;
+ try{return await c.operation(steps);}finally{state.credential=original;}
+}
+
+await scenario('S14','Lettura: Conversazione · Elenca e Leggi messaggi; la connessione di prima non legge',async()=>{
+ const text='testo da rileggere '+randomUUID().slice(0,8);
+ await provider.inbound(PRIVATE_CHAT,text);
+ await until('messaggio in archivio',async()=>(await q("SELECT 1 FROM messages WHERE archive_id=$1 AND body->>'text'=$2",[state.archive,text])).length);
+ const [old]=await c.operation([{resource:'conversation',operation:'getAll',returnAll:false,limit:10}]);
+ assert.equal(old.errorCode,'scope_not_granted',operationText(old));
+ const {connection,credential}=await readingConnection();
+ const list=await operationAs(credential,[{resource:'conversation',operation:'getAll',returnAll:true}]);
+ const chat=list.find(x=>x.chatId===PRIVATE_CHAT);assert(chat,operationText(list));assert.equal(chat.lastMessageText,text);
+ const messages=await operationAs(credential,[{resource:'conversation',operation:'getMessages',conversationId:PRIVATE_CHAT,returnAll:false,limit:3}]);
+ assert.equal(messages.length,3,operationText(messages));assert.equal(messages[0].text,text);
+ assert.deepEqual(Object.keys(messages[0]).sort(),['chatId','direction','id','kind','occurredAt','senderName','text']);
+ assert.deepEqual((await readAudits(connection)).map(a=>a.action),['n8n.conversations.read','n8n.messages.read']);
+ assert.equal((await readAudits(state.connection)).length,0);
+ return `${list.length} conversazioni elencate, ${messages.length} messaggi letti (solo testo), 2 letture nel registro; connessione senza ambito → scope_not_granted`;
+});
+
+await scenario('S15','Agente AI: la variante «strumento» del nodo non offre e non esegue la lettura',async()=>{
+ const types=await call('http://n8n:5678/types/nodes.json',{headers:{'browser-id':'eulab-e2e',cookie:state.cookie}});
+ const tool=types.body.find(t=>t.name==='n8n-nodes-eulab-connect.eulabConnectTool');
+ assert(tool,'n8n non espone la variante strumento: la prova non dice nulla');
+ const offered=tool.properties.filter(p=>p.name==='resource'&&p.displayOptions?.show?.['@tool']).flatMap(p=>p.options.map(o=>o.value));
+ assert.deepEqual(offered,['message','permission','session']);
+ const {connection,credential}=await readingConnection();
+ const openAi=(await rest('POST','/rest/credentials',{name:'Modello finto',type:'openAiApi',data:{apiKey:'solo-di-prova',url:'http://llm:4100/v1'}})).id;
+ /** Webhook → agente con un solo strumento: il nodo EULAB con i parametri indicati. */
+ async function agent(parameters){
+  const path='agente-'+randomUUID(),node=(name,type,typeVersion,position,extra)=>({id:randomUUID(),name,type,typeVersion,position,parameters:{},...extra});
+  const nodes=[
+   node('Prova','n8n-nodes-base.webhook',2,[0,0],{webhookId:randomUUID(),parameters:{httpMethod:'POST',path,responseMode:'lastNode',options:{}}}),
+   node('Agente','@n8n/n8n-nodes-langchain.agent',1.7,[220,0],{parameters:{promptType:'define',text:'Usa lo strumento.',options:{}}}),
+   node('Modello','@n8n/n8n-nodes-langchain.lmChatOpenAi',1.2,[200,220],{parameters:{model:{__rl:true,mode:'id',value:'finto'},options:{}},credentials:{openAiApi:{id:openAi,name:'Modello finto'}}}),
+   node('Strumento','n8n-nodes-eulab-connect.eulabConnectTool',1,[360,220],{parameters:{descriptionType:'manual',toolDescription:'EULAB Connect',...parameters},credentials:{eulabConnectApi:{id:credential,name:'EULAB Connect (lettura)'}}})
+  ];
+  const link=(from,type)=>[from,{[type]:[[{node:'Agente',type,index:0}]]}];
+  const connections=Object.fromEntries([link('Prova','main'),link('Modello','ai_languageModel'),link('Strumento','ai_tool')]);
+  const wf=await rest('POST','/rest/workflows',{name:'Agente · '+path,nodes,connections,settings:{executionOrder:'v1'},active:false});
+  await c.activate(wf.id);
+  try{
+   const response=await c.webhook(path,{method:'POST',body:{}});
+   const [run]=await until('esecuzione dell’agente',async()=>{const all=await c.executions(wf.id);return all[0]?.stoppedAt&&all;});
+   const {result}=await c.executionData(run.id);
+   return JSON.stringify([response.body,result.runData?.Strumento??null,result.error?.message??null]);
+  }finally{await c.deactivate(wf.id);}
+ }
+ // Controllo: lo stesso agente e la stessa credenziale usano davvero lo strumento.
+ const control=await agent({resource:'session',operation:'getAll'});
+ assert.match(control,/connected/,'lo strumento di controllo non è stato eseguito: '+control.slice(0,600));
+ const before=(await readAudits(connection)).length,text='segreto da non leggere '+randomUUID().slice(0,8);
+ await provider.inbound(PRIVATE_CHAT,text);
+ await until('messaggio in archivio',async()=>(await q("SELECT 1 FROM messages WHERE archive_id=$1 AND body->>'text'=$2",[state.archive,text])).length);
+ // Parametri scritti a mano nel JSON del workflow, aggirando l'editor.
+ const forced=await agent({resource:'conversation',operation:'getAll',returnAll:true});
+ assert(!forced.includes(text),'l’agente ha letto le conversazioni: '+forced.slice(0,600));
+ assert.equal((await readAudits(connection)).length,before,'lo strumento ha fatto una lettura');
+ const reason=forced.match(/not available to AI agents[^"\\]*|not supported[^"\\]*/)?.[0]??forced.slice(0,300);
+ return `strumento AI: risorse offerte ${offered.join(', ')}; controllo riuscito; lettura forzata rifiutata senza chiamare Connect («${reason}»)`;
+});
+
 await scenario('S12','Licenza scaduta: nessun evento a n8n e nessun invio',async()=>{
  const reply=await c.workflow(REPLY_FLOW);if(!reply.active)await c.activate(REPLY_FLOW);
  await q("UPDATE licenses SET expires_at=now()-interval '1 day' WHERE customer_id=$1",[state.customer]);
@@ -217,12 +294,12 @@ await scenario('S12','Licenza scaduta: nessun evento a n8n e nessun invio',async
   await provider.inbound(PRIVATE_CHAT);
   const delivery=await until('consegna annullata',async()=>{const d=await lastDelivery();return d.state==='cancelled'&&d;});
   assert.equal(delivery.last_error,'license_expired');
-  const external=await refused('L-0001');assert.match(external.message,/licen/i);
+  const external=await refused('L-0001');assert.deepEqual([external.status,external.code],[403,'license_expired']);assert.match(external.message,/licen/i);
   const [node]=await c.operation([c.send(PRIVATE_CHAT,'licenza scaduta')]);
   assert.match(operationText(node),/licen/i);
   await quiet(before);
   assert.equal((await c.executions(REPLY_FLOW)).length,runs);
-  return `consegna annullata (license_expired); invio rifiutato: «${node.error}»; template 2: esecuzione in errore, il chiamante riceve ${external.seen}`;
+  return `consegna annullata (license_expired); invio rifiutato: «${node.error}»; template 2: il chiamante riceve ${external.seen}`;
  }finally{await q('UPDATE licenses SET expires_at=NULL WHERE customer_id=$1',[state.customer]);}
 });
 
@@ -240,13 +317,13 @@ await scenario('S13','Connessione revocata: messaggio in fila annullato, nessun 
  assert.equal(row.error,'connection_revoked');
  assert.equal((await subscriptions()).every(s=>!s.enabled),true,'il webhook resta acceso');
  await provider.inbound(PRIVATE_CHAT);
- const external=await refused('R-0001');assert.match(external.message,/revoked/i);
+ const external=await refused('R-0001');assert.deepEqual([external.status,external.code],[403,'connection_revoked']);assert.match(external.message,/revoked/i);
  await quiet(before+1);
  const test=await rest('POST','/rest/credentials/test',{credentials:{id:state.credential,name:'EULAB Connect (prova)',type:'eulabConnectApi',data:{connectionString:state.connectionString}}});
  assert.notEqual(test.status,'OK');
  const poll=await call('https://connect.e2e.test/v1/n8n/events',{headers:{authorization:'Bearer '+state.secret,'x-n8n-connection':state.connection}});
  assert.equal(poll.status,403);assert.equal(poll.body.message,'connection_revoked');
- return `in fila → cancelled (connection_revoked); template 2: esecuzione in errore, il chiamante riceve ${external.seen}; «Test»: «${test.message}»`;
+ return `in fila → cancelled (connection_revoked); template 2: il chiamante riceve ${external.seen}; «Test»: «${test.message}»`;
 });
 
 const failed=results.filter(r=>!r.ok).length;

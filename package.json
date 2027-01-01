@@ -15,6 +15,7 @@
     "infra:check": "docker compose config --quiet",
     "verify": "npm test && npm run build && npm run infra:check",
     "test:http": "tsc -p apps/api/tsconfig.json && node --test tests/http.test.mjs",
+    "test:n8n-e2e": "node tests/n8n-e2e/run.mjs",
     "verify:ui": "node scripts/verify-ui.mjs",
     "verify:open-registration": "tsc -p apps/api/tsconfig.json && tsc -p packages/sdk/tsconfig.json && node scripts/verify-open-registration-browser.mjs",
     "setup:open-registration-sso": "node scripts/setup-open-registration-sso.mjs",

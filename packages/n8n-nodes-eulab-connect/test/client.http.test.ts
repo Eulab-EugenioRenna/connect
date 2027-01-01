@@ -79,7 +79,7 @@ const readable: Array<[string, number, unknown, string, RegExp]> = [
 		'permission_denied',
 		/no longer have the required role/,
 	],
-	['daily limit', 429, { code: 'daily_limit' }, 'daily_limit', /daily sending limit/],
+	['daily limit', 429, { code: 'n8n_daily_send_limit_reached' }, 'daily_limit', /daily sending limit/],
 	[
 		'browser origin',
 		403,

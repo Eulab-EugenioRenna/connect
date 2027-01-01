@@ -1,10 +1,21 @@
 # n8n-nodes-eulab-connect
 
-n8n community nodes for **EULAB Connect**: start a workflow when a WhatsApp event reaches EULAB Connect, and send WhatsApp messages from a workflow.
+n8n community nodes for **EULAB Connect**: start a workflow when a WhatsApp event reaches EULAB Connect, send WhatsApp messages from a workflow and read conversations (read only, text only).
 
-> **Status: work in progress (0.1.0).** The package contains the *EULAB Connect API* credential and the **EULAB Connect Trigger** and **EULAB Connect** (actions) nodes. The integration is not usable end to end yet: the EULAB Connect server still answers `501` when the Trigger registers its webhook and to the actions. The package is not published on npm.
+> **Version 0.3.0.** The package contains the *EULAB Connect API* credential and the **EULAB Connect Trigger** and **EULAB Connect** (actions) nodes. It is not published on npm.
 >
 > The provisional package name is `n8n-nodes-eulab-connect` (it may become `@eulab/n8n-nodes-connect`).
+
+## Operations of the EULAB Connect node
+
+| Resource | Operations |
+|---|---|
+| Conversation | Get Many, Get Messages |
+| Message | Send Text, Get Delivery Status, Withdraw |
+| Permission | Verify |
+| Session | Get Many |
+
+**Conversation** reads what EULAB Connect has archived for the number of the connection: text only, newest first, never attachments. It needs a connection created with reading switched on by the administrator and a server with `N8N_READ_ENABLED=true`. It is **not available to AI agents**: the tool variant of the node does not offer it and refuses to run it.
 
 ## Installation (self-hosted n8n)
 
@@ -29,8 +40,8 @@ npm install n8n-nodes-eulab-connect
 
 ```sh
 cd packages/n8n-nodes-eulab-connect
-npm ci && npm run build && npm pack      # creates n8n-nodes-eulab-connect-0.2.0.tgz
-cd ~/.n8n/nodes && npm install /path/to/n8n-nodes-eulab-connect-0.2.0.tgz
+npm ci && npm run build && npm pack      # creates n8n-nodes-eulab-connect-0.3.0.tgz
+cd ~/.n8n/nodes && npm install /path/to/n8n-nodes-eulab-connect-0.3.0.tgz
 ```
 
 Requirements: n8n with community nodes enabled (`N8N_COMMUNITY_PACKAGES_ENABLED=true`, the default) and Node.js 20.15 or later.

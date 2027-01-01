@@ -9,6 +9,22 @@ const SENDER_CHAT_ID = '={{ $("EULAB Connect Trigger").item.json.payload.chatId 
 const sendOnly = { resource: ['message'], operation: ['send'] };
 
 export const properties: INodeProperties[] = [
+	// Due elenchi di risorse: nella variante usata come strumento da un agente AI («@tool») la lettura
+	// delle conversazioni non compare. `prepareOperation` la rifiuta comunque anche in esecuzione.
+	{
+		displayName: 'Resource',
+		name: 'resource',
+		type: 'options',
+		noDataExpression: true,
+		options: [
+			{ name: 'Conversation', value: 'conversation' },
+			{ name: 'Message', value: 'message' },
+			{ name: 'Permission', value: 'permission' },
+			{ name: 'Session', value: 'session' },
+		],
+		default: 'message',
+		displayOptions: { hide: { '@tool': [true] } },
+	},
 	{
 		displayName: 'Resource',
 		name: 'resource',
@@ -20,6 +36,29 @@ export const properties: INodeProperties[] = [
 			{ name: 'Session', value: 'session' },
 		],
 		default: 'message',
+		displayOptions: { show: { '@tool': [true] } },
+	},
+	{
+		displayName: 'Operation',
+		name: 'operation',
+		type: 'options',
+		noDataExpression: true,
+		displayOptions: { show: { resource: ['conversation'] }, hide: { '@tool': [true] } },
+		options: [
+			{
+				name: 'Get Many',
+				value: 'getAll',
+				action: 'Get many conversations',
+				description: 'List the conversations of the WhatsApp number of the connection, newest first',
+			},
+			{
+				name: 'Get Messages',
+				value: 'getMessages',
+				action: 'Get the messages of a conversation',
+				description: 'Read the text of the messages of one conversation, newest first',
+			},
+		],
+		default: 'getAll',
 	},
 	{
 		displayName: 'Operation',
@@ -80,6 +119,35 @@ export const properties: INodeProperties[] = [
 			},
 		],
 		default: 'getAll',
+	},
+
+	// Conversation → Get Many, Get Messages (sola lettura, solo testo)
+	{
+		displayName: 'Chat ID',
+		name: 'conversationId',
+		type: 'string',
+		required: true,
+		default: '={{ $json.chatId }}',
+		placeholder: '393331234567@c.us',
+		description: 'Conversation to read, as returned by Conversation → Get Many or by the trigger',
+		displayOptions: { show: { resource: ['conversation'], operation: ['getMessages'] } },
+	},
+	{
+		displayName: 'Return All',
+		name: 'returnAll',
+		type: 'boolean',
+		default: false,
+		description: 'Whether to return all results or only up to a given limit',
+		displayOptions: { show: { resource: ['conversation'] } },
+	},
+	{
+		displayName: 'Limit',
+		name: 'limit',
+		type: 'number',
+		typeOptions: { minValue: 1 },
+		default: 50,
+		description: 'Max number of results to return',
+		displayOptions: { show: { resource: ['conversation'], returnAll: [false] } },
 	},
 
 	// Message → Send Text

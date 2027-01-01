@@ -103,6 +103,42 @@ export interface N8nRecipientList {
 	recipients: N8nRecipient[];
 }
 
+/** `GET /v1/n8n/archives/:id/conversations`: solo testo, la più recente per prima. */
+export interface N8nConversation {
+	chatId: string;
+	name: string | null;
+	kind: 'group' | 'contact';
+	lastMessageAt: string;
+	lastMessageKind: string;
+	lastMessageDirection: string;
+	/** Vuoto se l'ultimo messaggio è un allegato senza testo. */
+	lastMessageText: string;
+}
+export interface N8nConversationPage {
+	conversations: N8nConversation[];
+	/** Da passare come `after` per la pagina successiva; `null` sull'ultima. */
+	cursor: string | null;
+}
+/** `GET /v1/n8n/archives/:id/messages?chat=`: solo testo, il più recente per primo. */
+export interface N8nChatMessage {
+	id: string;
+	chatId: string;
+	direction: string;
+	kind: string;
+	text: string;
+	senderName: string | null;
+	occurredAt: string;
+}
+export interface N8nChatMessagePage {
+	messages: N8nChatMessage[];
+	cursor: string | null;
+}
+export interface N8nPageOptions {
+	/** 1–100, predefinito 50. */
+	limit?: number;
+	after?: string;
+}
+
 /** `POST /v1/n8n/messages` */
 export interface N8nSendMessageInput {
 	sessionId?: string;

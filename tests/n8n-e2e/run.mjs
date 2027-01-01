@@ -53,7 +53,7 @@ for(const version of versions){
  try{
   step(`n8n ${version}: avvio`);
   compose(['down','-v','--remove-orphans'],{allowFail:true});
-  compose(['up','-d','--quiet-pull','postgres','redis','identity','api','proxy','runner']);
+  compose(['up','-d','--quiet-pull','postgres','redis','identity','llm','api','proxy','runner']);
   const installed=compose(['run','--rm','-T','install']).output;
   if(!installed.includes('n8n-nodes-eulab-connect'))throw new Error('Pacchetto non installato:\n'+installed);
   compose(['up','-d','--wait','n8n'],{timeout:600000});
