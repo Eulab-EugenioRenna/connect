@@ -115,11 +115,16 @@ const credentialRef=()=>({eulabConnectApi:{id:state.credential,name:'EULAB Conne
 export const withCredential=wf=>{for(const n of wf.nodes)if(n.type.startsWith('n8n-nodes-eulab-connect.'))n.credentials=credentialRef();return wf;};
 
 /** Un workflow usa e getta «Webhook → nodi EULAB Connect», per provare una singola operazione. */
-export async function operation(steps,input={}){
+export async function operation(steps,input={},{errorOutput=false}={}){
  const path='op-'+randomUUID(),names=['Prova',...steps.map((_,i)=>'Passo '+(i+1))];
  const nodes=[{id:randomUUID(),name:'Prova',type:'n8n-nodes-base.webhook',typeVersion:2,position:[0,0],webhookId:randomUUID(),parameters:{httpMethod:'POST',path,responseMode:'lastNode',responseData:'allEntries',options:{}}},
-  ...steps.map((parameters,i)=>({id:randomUUID(),name:names[i+1],type:'n8n-nodes-eulab-connect.eulabConnect',typeVersion:1,position:[220*(i+1),0],onError:'continueRegularOutput',parameters}))];
+  ...steps.map((parameters,i)=>({id:randomUUID(),name:names[i+1],type:'n8n-nodes-eulab-connect.eulabConnect',typeVersion:1,position:[220*(i+1),0],onError:errorOutput?'continueErrorOutput':'continueRegularOutput',parameters}))];
  const connections=Object.fromEntries(names.slice(0,-1).map((n,i)=>[n,{main:[[{node:names[i+1],type:'main',index:0}]]}]));
+ // Con l'uscita di errore risponde il nodo collegato a quella uscita: se l'errore andasse su «riuscito» non partirebbe.
+ if(errorOutput){
+  nodes.push({id:randomUUID(),name:'Errore',type:'n8n-nodes-base.noOp',typeVersion:1,position:[220*(steps.length+1),120],parameters:{}});
+  connections[names.at(-1)]={main:[[],[{node:'Errore',type:'main',index:0}]]};
+ }
  const wf=await rest('POST','/rest/workflows',withCredential({name:'Prova · '+path,nodes,connections,settings:{executionOrder:'v1'},active:false}));
  await activate(wf.id);
  try{return ok(await webhook(path,{method:'POST',body:input}),'webhook di prova');}

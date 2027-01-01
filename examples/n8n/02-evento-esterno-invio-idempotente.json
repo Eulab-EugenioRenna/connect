@@ -12,7 +12,7 @@
         -80
       ],
       "parameters": {
-        "content": "## Invio da un evento esterno\nIl tuo sistema chiama il webhook con:\n```\n{\"ordine\":\"A-0001\",\"telefono\":\"39XXXXXXXXXX@c.us\"}\n```\n1. Nel nodo «Evento esterno» crea la credenziale «Header Auth»: senza, chiunque conosca l'indirizzo potrebbe spedire messaggi.\n2. Scegli la credenziale «EULAB Connect API» in «Invia».\n3. Cambia il testo «SOSTITUISCI…».\n\nLa chiave di idempotenza è `ordine-<numero>`: se lo stesso ordine arriva due volte, il messaggio parte una volta sola. Cambiala se un ordine deve generare più messaggi (es. `spedito-<numero>`).",
+        "content": "## Invio da un evento esterno\nIl tuo sistema chiama il webhook con:\n```\n{\"ordine\":\"A-0001\",\"telefono\":\"39XXXXXXXXXX@c.us\"}\n```\n1. Nel nodo «Evento esterno» crea la credenziale «Header Auth»: senza, chiunque conosca l'indirizzo potrebbe spedire messaggi.\n2. Scegli la credenziale «EULAB Connect API» in «Invia».\n3. Cambia il testo «SOSTITUISCI…».\n\nLa chiave di idempotenza è `ordine-<numero>`: se lo stesso ordine arriva due volte, il messaggio parte una volta sola. Cambiala se un ordine deve generare più messaggi (es. `spedito-<numero>`).\n\nSe l'invio è rifiutato (licenza, revoca, tetto giornaliero, numero scollegato) chi chiama riceve un codice di errore HTTP con `{\"errore\": …, \"messaggio\": …}`, mai un 200.",
         "width": 440,
         "height": 420
       }
@@ -97,6 +97,41 @@
         "additionalFields": {
           "idempotencyKey": "={{ ('ordine-' + $json.body.ordine).replace(/[^A-Za-z0-9_-]/g, '-') }}"
         }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "name": "Invio accettato?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        -100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c3",
+              "leftValue": "={{ $json.state }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
       }
     },
     {
@@ -105,8 +140,8 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        720,
-        -100
+        960,
+        -180
       ],
       "parameters": {
         "respondWith": "firstIncomingItem",
@@ -127,6 +162,23 @@
         "responseBody": "={{ { \"errore\": \"servono ordine e telefono\" } }}",
         "options": {
           "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "name": "Rispondi invio rifiutato",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        20
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"errore\": $json.errorCode || $json.errorKind || \"invio_non_riuscito\", \"messaggio\": $json.error || \"L'invio non è riuscito: guarda l'esecuzione in n8n.\", \"consegnaIncerta\": $json.deliveryUnknown === true } }}",
+        "options": {
+          "responseCode": "={{ $json.httpStatus >= 400 ? $json.httpStatus : 502 }}"
         }
       }
     }
@@ -165,7 +217,25 @@
       "main": [
         [
           {
+            "node": "Invio accettato?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invio accettato?": {
+      "main": [
+        [
+          {
             "node": "Rispondi con lo stato",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rispondi invio rifiutato",
             "type": "main",
             "index": 0
           }

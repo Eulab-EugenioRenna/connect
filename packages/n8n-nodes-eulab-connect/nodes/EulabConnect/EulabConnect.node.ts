@@ -22,7 +22,7 @@ export class EulabConnect implements INodeType {
 		version: [1],
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
 		usableAsTool: true,
-		description: 'Send WhatsApp messages and check delivery through EULAB Connect',
+		description: 'Send WhatsApp messages, check delivery and read conversations through EULAB Connect',
 		defaults: { name: 'EULAB Connect' },
 		inputs: [NodeConnectionTypes.Main],
 		outputs: [NodeConnectionTypes.Main],
@@ -83,7 +83,16 @@ export class EulabConnect implements INodeType {
 			} catch (error) {
 				const failure = describeFailure(error, operation);
 				if (this.continueOnFail()) {
-					returnData.push({ json: failure.json, pairedItem: { item: itemIndex } });
+					const item: INodeExecutionData = { json: failure.json, pairedItem: { item: itemIndex } };
+					// «Continue (Using Error Output)»: n8n manda sull'uscita di errore solo gli elementi con
+					// `error` (e ne tiene il solo messaggio). Negli altri casi restano codice e stato HTTP.
+					if (this.getNode().onError === 'continueErrorOutput') {
+						item.error = new NodeOperationError(this.getNode(), failure.message, {
+							itemIndex,
+							description: failure.description,
+						});
+					}
+					returnData.push(item);
 					continue;
 				}
 				throw new NodeOperationError(this.getNode(), failure.message, {

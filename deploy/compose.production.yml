@@ -90,6 +90,8 @@ services:
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       STRIPE_PORTAL_CONFIGURATION: ${STRIPE_PORTAL_CONFIGURATION:-}
+      # Lettura delle conversazioni da n8n (docs/N8N.md): spenta finché non è true.
+      N8N_READ_ENABLED: ${N8N_READ_ENABLED:-false}
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}

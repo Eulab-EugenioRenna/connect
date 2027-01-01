@@ -1,6 +1,6 @@
 import React,{useEffect,useMemo,useState} from 'react';
 import type {ConnectBrowser,WhatsAppArchive} from '../../../packages/sdk/src/browser';
-import {authorName,createConnectionBody,phone,type Connection} from './n8n-connection-data';
+import {authorName,canRead,createConnectionBody,NO_READ,phone,type Connection,type ReadChoice} from './n8n-connection-data';
 import {N8nNumber} from './N8nNumber';
 
 /**
@@ -50,6 +50,7 @@ const deliveryState=(v:string):[string,string]=>({delivered:['Consegnata','green
 export function N8nConnections({sdk,installations,customers,identities}:{sdk:ConnectBrowser;installations:Row[];customers:Row[];identities:Row[]}){
  const [connections,setConnections]=useState<Connection[]|null>(null),[simulated,setSimulated]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const [installationId,setInstallationId]=useState(''),[archives,setArchives]=useState<WhatsAppArchive[]>([]),[archiveId,setArchiveId]=useState(''),[days,setDays]=useState('90'),[consent,setConsent]=useState(false);
+ const [read,setRead]=useState<ReadChoice>(NO_READ),[readEnabled,setReadEnabled]=useState(false);
  const [manual,setManual]=useState(false),[chosen,setChosen]=useState<WhatsAppArchive|null>(null);
  const [issued,setIssued]=useState<Issued|null>(null),[copied,setCopied]=useState(false),[saved,setSaved]=useState(false),[confirm,setConfirm]=useState<{id:string;kind:'rotate'|'revoke'}|null>(null);
  const [subs,setSubs]=useState<Subscription[]>([]),[deliveries,setDeliveries]=useState<Delivery[]>([]),[watchError,setWatchError]=useState('');
@@ -64,6 +65,8 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
   }
  }
  useEffect(()=>{void load();},[]);
+ // La lettura si può scegliere solo se il server la permette (N8N_READ_ENABLED); nel dubbio resta non disponibile.
+ useEffect(()=>{void sdk.request<Row>('/v1/admin/n8n-connections/settings').then(s=>setReadEnabled(s?.readEnabled===true)).catch(()=>setReadEnabled(false));},[]);
 
  // Numeri collegati dell'installazione scelta.
  useEffect(()=>{
@@ -96,17 +99,17 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
   setIssued({connectionId:id,connectionString:string,expiresAt:result.expiresAt??result.connection?.expiresAt??connection?.expiresAt??null,rotated,archiveNumber:fallback.archiveNumber});setCopied(false);setSaved(false);
  }
  async function create(){
-  if(!installationId||!archiveId||!consent)return;setBusy(true);setError('');
+  if(!installationId||!archiveId||!consent||(read.wanted&&!read.consent))return;setBusy(true);setError('');
   const archive=manual||simulated?archives.find(a=>a.id===archiveId):chosen;
   try{
    if(simulated){
-    const now=Date.now(),id='c-sim-'+(Math.random().toString(36).slice(2,8)),c:Connection={id,installationId,archiveId,number:phone(archive?.number),createdAt:new Date(now).toISOString(),expiresAt:new Date(now+Number(days)*DAY).toISOString(),lastUsedAt:null,revokedAt:null,actor:'Amministrazione EULAB'};
+    const now=Date.now(),id='c-sim-'+(Math.random().toString(36).slice(2,8)),c:Connection={id,installationId,archiveId,number:phone(archive?.number),createdAt:new Date(now).toISOString(),expiresAt:new Date(now+Number(days)*DAY).toISOString(),lastUsedAt:null,revokedAt:null,actor:'Amministrazione EULAB',scopes:read.wanted?['n8n.read']:[]};
     sim.connections=[c,...(sim.connections||[])];setConnections([...sim.connections]);present(c,{id,secret:randomSecret(),expiresAt:c.expiresAt},false,{archiveNumber:c.number});
    }else{
-    const result=await sdk.request<Row>('/v1/admin/n8n-connections','POST',createConnectionBody(installationId,archiveId,days,consent));
+    const result=await sdk.request<Row>('/v1/admin/n8n-connections','POST',createConnectionBody(installationId,archiveId,days,consent,read));
     present(null,result,false,{archiveNumber:phone(archive?.number)});await load();
    }
-   setConsent(false);if(manual||simulated)setArchiveId(archives.length===1?archiveId:'');
+   setConsent(false);setRead(NO_READ);if(manual||simulated)setArchiveId(archives.length===1?archiveId:'');
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
  async function rotate(c:Connection){
@@ -132,7 +135,7 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
  }
 
  if(!connections)return error?<div className="error">{error}</div>:<div className="loading">Carico le connessioni n8n…</div>;
- const canCreate=!!installationId&&!!archiveId&&consent&&!busy;
+ const canCreate=!!installationId&&!!archiveId&&consent&&(!read.wanted||read.consent)&&!busy;
  return <>
   {simulated&&<div className="notice" role="status"><strong>Dati simulati.</strong> Il servizio delle connessioni n8n non è ancora attivo su questo server: ciò che vedi e crei qui è di prova, non esiste nulla in Connect e la stringa generata non funziona in n8n.</div>}
   {error&&<div role="alert" className="error">{error}</div>}
@@ -163,6 +166,14 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
      <p className="small">I messaggi e i numeri di telefono di questo WhatsApp (contenuto delle chat, nomi e numeri dei contatti) verranno inviati al server n8n in cui incollerai la stringa. Da quel momento restano anche nei log delle esecuzioni di n8n, secondo le sue impostazioni. Se il server non è tuo, chi lo gestisce potrà leggerli: il titolare del trattamento deve esserne informato.</p>
      <label className="wa-check"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>Ho capito e autorizzo l’invio di messaggi e numeri di questo WhatsApp al mio server n8n</label>
     </fieldset>
+    <fieldset className="wa-choose mt"><legend>Lettura delle conversazioni (facoltativa)</legend>
+     <label className="wa-check"><input type="checkbox" checked={read.wanted} disabled={!readEnabled} onChange={e=>setRead({wanted:e.target.checked,consent:false})}/>Permetti a n8n di leggere le conversazioni di questo numero (sola lettura)</label>
+     {!readEnabled&&<p className="small muted">La lettura è spenta su questo server. Si accende con la variabile <code>N8N_READ_ENABLED=true</code>.</p>}
+     {read.wanted&&<>
+      <p className="small mt">Oltre ai messaggi nuovi, n8n potrà leggere <strong>anche lo storico</strong> già salvato in Connect per questo numero: elenco delle chat private e di gruppo, nomi, numeri e testo dei messaggi, di tutte le persone che hanno scritto o ricevuto. Niente foto, audio o documenti, e nessuna modifica. Serve il diritto «leggere WhatsApp» di chi crea la connessione e ogni lettura finisce nel registro operazioni. Il titolare del trattamento deve saperlo.</p>
+      <label className="wa-check"><input type="checkbox" checked={read.consent} onChange={e=>setRead({wanted:true,consent:e.target.checked})}/>Ho capito e autorizzo il mio server n8n a leggere le conversazioni di questo WhatsApp</label>
+     </>}
+    </fieldset>
     <div className="card-foot"><button className="btn primary" disabled={!canCreate}>{busy?'Creazione…':'Crea connessione'}</button></div>
    </form>
   </section>
@@ -172,7 +183,7 @@ export function N8nConnections({sdk,installations,customers,identities}:{sdk:Con
    <p className="muted mt-title">La stringa non si può rivedere. «Ruota» ne crea una nuova e disattiva subito la vecchia; «Revoca» chiude la connessione.</p>
    <div className="table-wrap mt"><table><thead><tr><th>Numero e installazione</th><th>Stato</th><th>Scadenza</th><th>Ultimo uso</th><th/></tr></thead><tbody>
     {connections.map(c=>{const [text,tone]=status(c),pending=confirm?.id===c.id?confirm.kind:null,author=authorName(c.actor,identities);return <tr key={c.id}>
-     <td className="title-cell">{phone(c.number)}<small>{installationLabel(c.installationId)}</small>{author&&<small className="feature-desc">Creata da {author} · {day(c.createdAt)}</small>}</td>
+     <td className="title-cell">{phone(c.number)}<small>{installationLabel(c.installationId)}</small>{canRead(c)&&<small className="feature-desc">Legge anche le conversazioni</small>}{author&&<small className="feature-desc">Creata da {author} · {day(c.createdAt)}</small>}</td>
      <td data-label="Stato"><span className={`badge ${tone}`}><span className="dot"/>{text}</span></td>
      <td data-label="Scadenza">{c.revokedAt?<>Revocata il {day(c.revokedAt)}</>:day(c.expiresAt)}</td>
      <td data-label="Ultimo uso">{c.lastUsedAt?stamp(c.lastUsedAt):'Mai usata'}</td>

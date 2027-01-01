@@ -54,17 +54,21 @@ const ok =
 test('resources and operations of the node', () => {
 	const { properties, usableAsTool } = new EulabConnect().description;
 	assert.equal(usableAsTool, true);
-	const resource = properties.find((p) => p.name === 'resource')!;
-	assert.deepEqual(
-		(resource.options as any[]).map((o) => o.value),
-		['message', 'permission', 'session'],
-	);
+	// La variante «tool» per gli agenti AI non offre la lettura delle conversazioni.
+	const [resource, toolResource] = properties.filter((p) => p.name === 'resource');
+	const values = (p: any) => p.options.map((o: any) => o.value);
+	assert.deepEqual(values(resource), ['conversation', 'message', 'permission', 'session']);
+	assert.deepEqual(resource.displayOptions, { hide: { '@tool': [true] } });
+	assert.deepEqual(values(toolResource), ['message', 'permission', 'session']);
+	assert.deepEqual(toolResource.displayOptions, { show: { '@tool': [true] } });
 	const operations = properties
 		.filter((p) => p.name === 'operation')
 		.flatMap((p) =>
 			(p.options as any[]).map((o) => `${p.displayOptions!.show!.resource![0]}.${o.value}`),
 		);
 	assert.deepEqual(operations, [
+		'conversation.getAll',
+		'conversation.getMessages',
 		'message.getStatus',
 		'message.send',
 		'message.withdraw',
@@ -299,7 +303,8 @@ test('dynamic options fail with a readable reason', async () => {
 const refusals: Array<[string, number, string, RegExp]> = [
 	['expired license', 403, 'license_expired', /license has expired/],
 	['revoked connection', 403, 'connection_revoked', /was revoked/],
-	['daily limit', 429, 'daily_limit', /daily sending limit/],
+	['daily limit', 429, 'n8n_daily_send_limit_reached', /daily sending limit/],
+	['no connected session', 409, 'no_connected_session', /No WhatsApp session/],
 ];
 
 for (const [name, code, message, expected] of refusals) {
@@ -371,4 +376,108 @@ test('errors: a server without the actions API says so', async () => {
 	);
 	assert.match(error.message, /not available yet/);
 	assert.ok(!String(error.description ?? '').includes('Get Delivery Status'));
+});
+
+// Lettura delle conversazioni (sola lettura).
+const me = (reply: Parameters<Handler>[1]) => json(reply, 200, { id: 'c-1', archiveId: 'a-1' });
+/** Finto server: 230 righe, al massimo `limit` per pagina, cursore = indice di partenza. */
+const paged =
+	(field: 'conversations' | 'messages', total = 230): Handler =>
+	(req, reply) => {
+		if (req.path === '/v1/n8n/me') return me(reply);
+		const query = new URL(req.path, 'http://x').searchParams;
+		const limit = Number(query.get('limit'));
+		const start = Number(query.get('after') ?? 0);
+		const rows = Array.from({ length: Math.min(limit, total - start) }, (_, i) => ({
+			chatId: `${start + i}@c.us`,
+		}));
+		const end = start + rows.length;
+		json(reply, 200, { [field]: rows, cursor: end < total ? String(end) : null });
+	};
+
+test('conversation getAll: the number of the connection, pages of 100 at most, up to the limit', async () => {
+	const { out, seen } = await run(paged('conversations'), {
+		params: { resource: 'conversation', operation: 'getAll', limit: 150 },
+	});
+	assert.deepEqual(
+		seen.map((r) => [r.method, r.path]),
+		[
+			['GET', '/v1/n8n/me'],
+			['GET', '/v1/n8n/archives/a-1/conversations?limit=100'],
+			['GET', '/v1/n8n/archives/a-1/conversations?limit=50&after=100'],
+		],
+	);
+	assert.equal(out.length, 150);
+	assert.equal(out[149].json.chatId, '149@c.us');
+	assert.deepEqual(out[149].pairedItem, { item: 0 });
+});
+
+test('conversation getMessages: return all follows the cursor to the end', async () => {
+	const { out, seen } = await run(paged('messages'), {
+		params: {
+			resource: 'conversation',
+			operation: 'getMessages',
+			conversationId: '39333@c.us',
+			returnAll: true,
+		},
+	});
+	assert.equal(out.length, 230);
+	assert.equal(seen.length, 4);
+	assert.equal(seen[1].path, '/v1/n8n/archives/a-1/messages?chat=39333%40c.us&limit=100');
+});
+
+test('conversation getMessages: without a chat ID nothing is read', async () => {
+	const { error, seen } = await failure(paged('messages'), {
+		params: { resource: 'conversation', operation: 'getMessages', conversationId: ' ' },
+	});
+	assert.match(error.message, /chat ID/);
+	assert.equal(seen.length, 0);
+});
+
+test('conversation: a server with reading switched off says so', async () => {
+	const { error } = await failure(
+		(req, reply) =>
+			req.path === '/v1/n8n/me' ? me(reply) : json(reply, 403, { message: 'scope_inactive' }),
+		{ params: { resource: 'conversation', operation: 'getAll' } },
+	);
+	assert.match(error.message, /switched off/);
+});
+
+test('conversation: the AI tool variant of the node reads nothing', async () => {
+	const server = await startServer(paged('conversations'));
+	try {
+		const context = fakeExecute({
+			url: server.url,
+			params: { resource: 'conversation', operation: 'getAll' },
+		}) as any;
+		const node = context.getNode();
+		context.getNode = () => ({ ...node, type: `${node.type}Tool` });
+		await assert.rejects(new EulabConnect().execute.call(context), /not available to AI agents/);
+		assert.equal(server.seen.length, 0);
+	} finally {
+		await server.close();
+	}
+});
+
+test('continue on fail: only the error output needs the item marked as failed', async () => {
+	// n8n sostituisce il JSON di un elemento con `error` con il solo messaggio: si marca solo quando serve.
+	const server = await startServer((_req, reply) =>
+		json(reply, 403, { message: 'license_expired' }),
+	);
+	try {
+		for (const [onError, marked] of [
+			['continueRegularOutput', false],
+			['continueErrorOutput', true],
+		] as const) {
+			const context = fakeExecute({ url: server.url, params: send, continueOnFail: true }) as any;
+			const node = context.getNode();
+			context.getNode = () => ({ ...node, onError });
+			const [out] = await new EulabConnect().execute.call(context);
+			assert.equal(out[0].error !== undefined, marked, onError);
+			assert.equal(out[0].json.errorCode, 'license_expired');
+			assert.equal(out[0].json.httpStatus, 403);
+		}
+	} finally {
+		await server.close();
+	}
 });

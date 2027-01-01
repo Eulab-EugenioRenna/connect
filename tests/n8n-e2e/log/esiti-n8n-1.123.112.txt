@@ -1,26 +1,28 @@
-# n8n 1.123.112 · 2026-12-27T13:49:33.970Z
+# n8n 1.123.112 · 2027-01-01T23:24:20.837Z
 n8n --version: 1.123.112 · node v24.22.3
-Immagine: n8nio/n8n@sha256:ebb20197587c183aa8d56c174021fedaf9f7c87d09b299dbf75c8baf8c489d55 · commit del repository 7248017
+Immagine: n8nio/n8n@sha256:ebb20197587c183aa8d56c174021fedaf9f7c87d09b299dbf75c8baf8c489d55 · commit del repository 221497d
 Installazione del pacchetto con npm in ~/.n8n/nodes (procedura di docs/N8N.md): riuscita
 Uscita su Internet dal contenitore n8n: CHIUSA
 Preparazione riuscita: numero simulato collegato, nodi caricati, credenziale verificata con il pulsante «Test».
 Import template di examples/n8n: Successfully imported 3 workflows.
 Import flussi PDG: Successfully imported 3 workflows.
-OK   S01 Template 1: attivazione registra il webhook; messaggio in ingresso → workflow → una risposta (19s) — sottoscrizione creata, 1 consegna, 1 risposta alla stessa chat
+OK   S01 Template 1: attivazione registra il webhook; messaggio in ingresso → workflow → una risposta (15s) — sottoscrizione creata, 1 consegna, 1 risposta alla stessa chat
 OK   S02 Risposta di n8n persa: Connect riconsegna lo stesso evento, nessun secondo invio (15s) — 2 consegne dello stesso evento, l'ultima «duplicate», 1 invio
 OK   S03 Risposta di Connect persa: il nodo ritenta con la stessa chiave, un solo messaggio (15s) — 3 POST con la stessa chiave, 1 invio
 OK   S04 Firma errata, assente o scaduta: richiesta scartata (401), nessuna esecuzione (8s) — 5 richieste false → 401; la stessa firmata bene → 200
 OK   S05 Messaggio da un gruppo: ignorato con «Private Chats Only»; spegnendolo risponde al gruppo (27s) — ignorato, poi risposta a …@g.us (18 cifre); disattivando, sottoscrizione rimossa
 OK   S06 Template 2: evento esterno → invio; stesso ordine due volte = un messaggio; numero e gruppo (20s) — 403 senza intestazione, 400 senza dati, doppione → stesso messaggio; gruppo di 18 cifre recapitato
-OK   S07 Operazioni del nodo: sessioni, verifica permesso, stato, ritiro (27s) — Get Many, Verify (sì e no), Get Delivery Status «sent», Withdraw «cancelled» senza invio
+OK   S07 Operazioni del nodo: sessioni, verifica permesso, stato, ritiro (22s) — Get Many, Verify (sì e no), Get Delivery Status «sent», Withdraw «cancelled» senza invio
 OK   S08 Template 3: esito invio (message.sent, message.ack) fino alla riga del foglio (14s) — righe «inviato» e «delivered» con lo stesso providerId
-OK   S09 Tetto giornaliero della connessione: oltre il limite nessun invio (27s) — limite predefinito 200, abbassato a 10 per la prova; il nodo mostra: «EULAB Connect is limiting the request rate. Try again shortly.»
-OK   S10 Polling (GET /v1/n8n/events): cursore, solo gli eventi nuovi (1s) — implementato in Connect (cursore per connessione); il nodo Trigger non lo usa (solo webhook)
+OK   S09 Tetto giornaliero della connessione: oltre il limite nessun invio (27s) — limite predefinito 200, abbassato a 10 per la prova; il nodo mostra: «The daily sending limit of this connection has been reached: nothing was sent. The count starts again at midnight UTC.»; template 2: HTTP 429
+OK   S10 Polling (GET /v1/n8n/events): cursore, solo gli eventi nuovi (0s) — implementato in Connect (cursore per connessione); il nodo Trigger non lo usa (solo webhook)
 OK   S11 Flussi PDG importati: nodi riconosciuti, esecuzione manuale con Notion simulato → invio al gruppo, restano spenti (32s) — PDG-ARMY, PDG-REGIA, PDG-REGIAPREG: gruppo di 18 cifre e testo corretti; spenti
-OK   S12 Licenza scaduta: nessun evento a n8n e nessun invio (13s) — consegna annullata (license_expired); invio rifiutato: «The EULAB Connect license has expired, so nothing can be sent or received. Renew the license in EULAB Connect.»; template 2: esecuzione in errore, il chiamante riceve HTTP 200 vuoto
-OK   S13 Connessione revocata: messaggio in fila annullato, nessun evento né invio, «Test» fallisce (23s) — in fila → cancelled (connection_revoked); template 2: esecuzione in errore, il chiamante riceve HTTP 200 vuoto; «Test»: «Forbidden - perhaps check your credentials?»
+OK   S14 Lettura: Conversazione · Elenca e Leggi messaggi; la connessione di prima non legge (0s) — 4 conversazioni elencate, 3 messaggi letti (solo testo), 2 letture nel registro; connessione senza ambito → scope_not_granted
+OK   S15 Agente AI: la variante «strumento» del nodo non offre e non esegue la lettura (2s) — strumento AI: risorse offerte message, permission, session; controllo riuscito; lettura forzata rifiutata senza chiamare Connect («[{"output":"ESITO "},[{"startTime":1798846063812,"executionTime":0,"executionIndex":3,"executionStatus":"error","source":[{"previousNode":"Agente","previousNodeRun":0}],"data":{"ai_tool":[[{"json":{}}]]},"inputOverride":{"ai_tool":[[{"json":{}}]]},"metadata":{"subRun":[{"node":"Strumento","runIndex"»)
+OK   S12 Licenza scaduta: nessun evento a n8n e nessun invio (16s) — consegna annullata (license_expired); invio rifiutato: «The EULAB Connect license has expired, so nothing can be sent or received. Renew the license in EULAB Connect.»; template 2: il chiamante riceve HTTP 403 {"errore":"license_expired","messaggio":"The EULAB Connect license has expired, so nothing can be sent or received. Renew the license in EULAB Connect.","consegnaIncerta":false}
+OK   S13 Connessione revocata: messaggio in fila annullato, nessun evento né invio, «Test» fallisce (23s) — in fila → cancelled (connection_revoked); template 2: il chiamante riceve HTTP 403 {"errore":"connection_revoked","messaggio":"This connection was revoked in EULAB Connect. Create a new connection and update the credential.","consegnaIncerta":false}; «Test»: «Forbidden - perhaps check your credentials?»
 
-ESITO 13/13 scenari riusciti
+ESITO 15/15 scenari riusciti
 
 ## Log n8n (errori e avvisi, ultime righe)
 Starting migration RemoveFailedExecutionStatus1711018413374
@@ -29,7 +31,7 @@ Starting migration AddErrorColumnsToTestRuns1737715421462
 Finished migration AddErrorColumnsToTestRuns1737715421462
 
 ## Log runner (errori e avvisi, ultime righe)
-nessuno
+{"component":"groups","level":"info","message":"groups_sync","sessionId":"d8d7878f-41a3-47c5-bbac-c2dfcf863f65","groups":0,"failed":0,"complete":true}
 
 ## Log api (errori e avvisi, ultime righe)
 nessuno

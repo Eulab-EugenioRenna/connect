@@ -3,10 +3,13 @@ import { connectError, errorFromResponse, isKind } from './errors';
 import type { HttpRequest, Transport } from './transport';
 import type {
 	ConnectionCredentials,
+	N8nChatMessagePage,
+	N8nConversationPage,
 	N8nEventPage,
 	N8nMe,
 	N8nMessageStatus,
 	N8nMessageWithdrawal,
+	N8nPageOptions,
 	N8nRecipientList,
 	N8nSendMessageInput,
 	N8nSessionList,
@@ -30,6 +33,14 @@ export interface EulabConnectClient {
 	me(): Promise<N8nMe>;
 	/** `GET /v1/n8n/sessions` */
 	listSessions(): Promise<N8nSessionList>;
+	/** `GET /v1/n8n/archives/:id/conversations` (ambito `n8n.read`). */
+	listConversations(archiveId: string, page?: N8nPageOptions): Promise<N8nConversationPage>;
+	/** `GET /v1/n8n/archives/:id/messages?chat=` (ambito `n8n.read`). */
+	listMessages(
+		archiveId: string,
+		chatId: string,
+		page?: N8nPageOptions,
+	): Promise<N8nChatMessagePage>;
 	/** `GET /v1/n8n/recipients?q=` */
 	listRecipients(search?: string): Promise<N8nRecipientList>;
 	/** `POST /v1/n8n/subscriptions` */
@@ -133,6 +144,14 @@ export function createClient(options: ClientOptions): EulabConnectClient {
 	return {
 		me: () => call<N8nMe>('GET', '/me'),
 		listSessions: () => call<N8nSessionList>('GET', '/sessions'),
+		listConversations: (archiveId, page = {}) =>
+			call<N8nConversationPage>('GET', `/archives/${seg(archiveId)}/conversations`, {
+				query: { limit: page.limit, after: page.after },
+			}),
+		listMessages: (archiveId, chatId, page = {}) =>
+			call<N8nChatMessagePage>('GET', `/archives/${seg(archiveId)}/messages`, {
+				query: { chat: chatId, limit: page.limit, after: page.after },
+			}),
 		listRecipients: (search) =>
 			call<N8nRecipientList>('GET', '/recipients', { query: { q: search?.trim() || undefined } }),
 		createSubscription: (input) =>

@@ -172,10 +172,75 @@ const MESSAGES: Record<string, Entry> = {
 		kind: 'permission_denied',
 		text: 'The connection no longer matches its installation. Create a new connection.',
 	},
-	// Limiti e conflitti
-	daily_limit: {
+	connection_rotated: {
+		kind: 'unauthorized',
+		text: 'The secret of this connection was rotated while the request was running. Paste the current connection string in the credential.',
+	},
+	connection_scope_mismatch: {
+		kind: 'permission_denied',
+		text: 'The connection no longer matches its installation. Create a new connection.',
+	},
+	n8n_connection_inactive: {
+		kind: 'permission_denied',
+		text: 'This connection is no longer active: it was revoked or has expired, or its number left the installation. Check it in EULAB Connect.',
+	},
+	scope_inactive: {
+		kind: 'scope_missing',
+		text: 'Reading conversations is switched off on this EULAB Connect server. Ask its administrator to turn it on (N8N_READ_ENABLED).',
+	},
+	installation_or_identity_missing: {
+		kind: 'permission_denied',
+		text: 'EULAB Connect could not identify the person or the installation of this connection. Create a new connection.',
+	},
+	open_registration_scope: {
+		kind: 'permission_denied',
+		text: AUTHOR_LOST + ': their kind of account does not include this function.',
+	},
+	// Limiti, sessioni e conflitti
+	n8n_daily_send_limit_reached: {
 		kind: 'daily_limit',
-		text: 'The daily sending limit of this connection has been reached. It resets automatically; the limit can be changed in EULAB Connect.',
+		text: 'The daily sending limit of this connection has been reached: nothing was sent. The count starts again at midnight UTC.',
+	},
+	no_connected_session: {
+		kind: 'conflict',
+		text: 'No WhatsApp session of this number is connected: nothing was sent. Reconnect the number in EULAB Connect.',
+	},
+	session_scope_mismatch: {
+		kind: 'conflict',
+		text: 'The chosen WhatsApp session is not connected or does not belong to this connection: nothing was sent. Choose another one, or leave it automatic.',
+	},
+	n8n_message_not_found: {
+		kind: 'not_found',
+		text: 'EULAB Connect has no message with this idempotency key for this connection.',
+	},
+	n8n_cursor_invalid: {
+		kind: 'validation',
+		text: 'EULAB Connect did not accept the page cursor. Start again from the first page.',
+	},
+	// Webhook del Trigger
+	n8n_subscription_limit: {
+		kind: 'conflict',
+		text: 'This connection already has 5 webhooks, the maximum. Deactivate a workflow that uses it, or create another connection.',
+	},
+	n8n_subscription_not_found: {
+		kind: 'not_found',
+		text: 'EULAB Connect no longer has this webhook. Deactivate and activate the workflow again.',
+	},
+	n8n_subscription_inactive: {
+		kind: 'permission_denied',
+		text: 'This webhook is no longer active in EULAB Connect. Deactivate and activate the workflow again.',
+	},
+	n8n_webhook_url_rejected: {
+		kind: 'validation',
+		text: 'EULAB Connect does not accept this webhook address: it must be HTTPS on port 443, without user name or "#". Set the public address of n8n (N8N_WEBHOOK_URL).',
+	},
+	n8n_webhook_dns_unavailable: {
+		kind: 'validation',
+		text: 'EULAB Connect cannot resolve the host of this webhook address to an IPv4 address. Check the public address of n8n (N8N_WEBHOOK_URL).',
+	},
+	n8n_webhook_private_address: {
+		kind: 'validation',
+		text: 'EULAB Connect does not send events to private or local addresses. Set the public address of n8n (N8N_WEBHOOK_URL).',
 	},
 	rate_limited: {
 		kind: 'rate_limited',

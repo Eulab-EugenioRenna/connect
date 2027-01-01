@@ -16,7 +16,7 @@ await q("INSERT INTO licenses(customer_id,app_id,state) VALUES($1,$2,'active')",
 await q('INSERT INTO features(app_id,key,name) VALUES($1,$2,$3)',[app,'whatsapp','WhatsApp']);
 await q('INSERT INTO entitlements(customer_id,app_id,feature_key,purchased,enabled) VALUES($1,$2,$3,true,true)',[customer,app,'whatsapp']);
 await q('INSERT INTO roles(id,customer_id,app_id,name) VALUES($1,$2,$3,$4)',[role,customer,app,'Operatore']);
-for(const key of ['whatsapp.manage','whatsapp.send']){
+for(const key of ['whatsapp.manage','whatsapp.send','whatsapp.read']){
  await q('INSERT INTO permissions(app_id,key,name,feature_key) VALUES($1,$2,$2,$3)',[app,key,'whatsapp']);
  await q('INSERT INTO role_permissions VALUES($1,$2,$3)',[role,app,key]);
 }
