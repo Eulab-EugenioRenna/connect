@@ -4,7 +4,7 @@ import {EventEmitter} from 'node:events';
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {OpenWaAdapter,NotSent,Unconfirmed,NotOnWhatsApp,providerReason,openChatInPage,mediaSource,decryptMediaBytes} from '../apps/runner/src/openwa.js';
+import {OpenWaAdapter,NotSent,Unconfirmed,NotOnWhatsApp,providerReason,openChatInPage,lidPhoneInPage,mediaSource,decryptMediaBytes} from '../apps/runner/src/openwa.js';
 OpenWaAdapter.verify={afterResultMs:60,afterErrorMs:40,ackMs:60};
 
 const sessionId='00000000-0000-0000-0000-000000000001';
@@ -243,3 +243,28 @@ test('Apertura chat: la funzione compilata come in produzione gira nella pagina 
  try{assert.deepEqual(await inPage('393331234567@c.us'),{state:'opened',chatId:'393331234567@c.us',via:'store.find'});}
  finally{if(previous===undefined)delete root.Store;else root.Store=previous;}
 });
+
+test('Numero di un @lid: solo la tabella locale di WhatsApp Web, senza inviare nulla; la funzione gira nella pagina',async()=>fixture(async({adapter,calls})=>{
+ const {build}=await import('esbuild');
+ const out=await build({entryPoints:['apps/runner/src/openwa-page.ts'],bundle:true,write:false,platform:'node',format:'esm',target:'node22',keepNames:true,minifyWhitespace:true,minifySyntax:true});
+ const code=out.outputFiles[0].text,start=code.indexOf('function lidPhoneInPage');
+ assert.ok(start>=0);
+ let depth=0,end=code.indexOf('{',start);for(let i=end;i<code.length;i++){if(code[i]==='{')depth++;else if(code[i]==='}'&&--depth===0){end=i+1;break;}}
+ const inPage=new Function(`return (${code.slice(start,end)})`)();
+ const root=globalThis as any,previous=root.require;
+ const whatsapp=(toPn:(wid:any)=>any)=>(name:string)=>name==='WAWebWidFactory'?{createWid:(id:string)=>({_serialized:id})}:name==='WAWebLidMigrationUtils'?{toPn}:null;
+ try{
+  for(const fn of [inPage,lidPhoneInPage]){
+   root.require=whatsapp(wid=>wid._serialized==='111@lid'?{_serialized:'393331234567@c.us'}:null);
+   assert.equal(fn('111@lid'),'393331234567@c.us');assert.equal(fn('222@lid'),null);
+   root.require=whatsapp(()=>{throw new Error('no');});assert.equal(fn('111@lid'),null);
+   root.require=()=>{throw new Error('modulo assente');};assert.equal(fn('111@lid'),null);
+   delete root.require;assert.equal(fn('111@lid'),null);
+  }
+  root.require=whatsapp(()=>({_serialized:'393331234567@c.us'}));
+  const client=await adapter.create(sessionId,async()=>{});
+  const before=calls.length;
+  assert.equal(await client.lidPhone!('111@lid'),'393331234567@c.us');
+  assert.equal(calls.length,before,'nessun invio');
+ }finally{if(previous===undefined)delete root.require;else root.require=previous;}
+}));

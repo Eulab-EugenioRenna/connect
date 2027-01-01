@@ -1,0 +1,9 @@
+[Unit]
+Description=Backup di EULAB Connect ogni giorno alle 03:30 ora italiana
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 Europe/Rome
+Persistent=true
+
+[Install]
+WantedBy=timers.target

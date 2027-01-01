@@ -132,6 +132,22 @@ try {
       await db.query(await readFile('infra/postgres/031-posti-piano.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('031')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='032'")).rowCount) {
+      await db.query(await readFile('infra/postgres/032-verifica-in-entrata-nome.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('032')");
+    }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='033'")).rowCount) {
+      await db.query(await readFile('infra/postgres/033-scadenza-credenziali.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('033')");
+    }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='034'")).rowCount) {
+      await db.query(await readFile('infra/postgres/034-whatsapp-gruppi.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('034')");
+    }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='035'")).rowCount) {
+      await db.query(await readFile('infra/postgres/035-verifica-in-entrata-numeri.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('035')");
+    }
   });
-  console.log('Migrazioni verificate (ultima: 031)');
+  console.log('Migrazioni verificate (ultima: 035)');
 } finally { await database.onModuleDestroy(); }

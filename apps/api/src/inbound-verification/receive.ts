@@ -29,29 +29,84 @@ export function senderPhone(m: any): string | null {
   return phoneOf(m.sender?.phoneNumber) ?? phoneOf(m.sender?.id);
 }
 
-/**
- * `true` = il messaggio porta un codice di verifica creato su questo numero: non va in archivio, eventi, webhook né bot.
- * Si guarda solo un messaggio di testo diretto e in entrata; di un messaggio che combacia si tiene solo il numero.
- */
-export async function receiveInboundCode(db: Database, session: { id: string }, m: any): Promise<boolean> {
-  if (m.fromMe !== false || !['chat', 'text', undefined].includes(m.type) || typeof m.body !== 'string' || m.body.length > 1000 || m.isGroupMsg) return false;
+/** Il nome del profilo WhatsApp lo scrive la persona: è testo libero, mai un numero né una prova di identità. */
+export function senderName(m: any): string | null {
+  const name = m.sender?.pushname;
+  if (typeof name !== 'string') return null;
+  return Array.from(name.replace(/\p{Cc}+/gu, ' ').trim()).slice(0, 200).join('') || null;
+}
+
+/** La corrispondenza LID → numero che WhatsApp Web conosce già (runner): risponde un `…@c.us` o niente. */
+export type LidPhone = (lid: string) => Promise<string | null>;
+export const LID_LOOKUP_TIMEOUT_MS = 5000;
+
+async function phoneFromLid(m: any, lidPhone?: LidPhone): Promise<string | null> {
   const from = wid(m.from);
-  if (!from.endsWith('@c.us') && !from.endsWith('@lid')) return false;
-  if (wid(m.chatId).endsWith('@g.us')) return false;
+  if (!lidPhone || !from.endsWith('@lid')) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return phoneOf(await Promise.race([lidPhone(from), new Promise<null>(done => { timer = setTimeout(done, LID_LOOKUP_TIMEOUT_MS, null); })]));
+  } catch {
+    // Niente dettagli dell'errore: potrebbero contenere l'identificativo del mittente.
+    console.warn(JSON.stringify({ component: 'inbound-verification', level: 'warn', message: 'lid_lookup_failed' }));
+    return null;
+  } finally { clearTimeout(timer); }
+}
+
+/**
+ * La sessione è di un numero usato per la verifica, anche se ora è spenta o spostata: lì la forma del codice non si
+ * archivia mai. Il segno è sul numero (`inbound_verification_numbers`), perché ricollegando nasce una sessione nuova.
+ */
+async function verificationNumber(db: Database, sessionId: string) {
+  return (await db.query(
+    `SELECT 1 FROM wa_sessions w WHERE w.id=$1 AND (EXISTS(SELECT 1 FROM inbound_verification_numbers n WHERE n.number=w.number)
+       OR EXISTS(SELECT 1 FROM inbound_verification_settings s WHERE s.session_id=w.id))`, [sessionId])).length > 0;
+}
+
+/** Testo o didascalia con la forma del codice, qualunque sia il tipo o la lunghezza del messaggio. */
+export const hasInboundCode = (...values: unknown[]) => values.some(v => typeof v === 'string' && IN_TEXT.test(v));
+
+/** Segna come usato per la verifica il numero della sessione (se già noto): da chiamare accendendo e creando un codice. */
+export const markVerificationNumber = (tx: { query: (sql: string, params?: unknown[]) => Promise<unknown> }, sessionId: string) =>
+  tx.query('INSERT INTO inbound_verification_numbers(number) SELECT number FROM wa_sessions WHERE id=$1 AND number IS NOT NULL ON CONFLICT DO NOTHING', [sessionId]);
+
+/** La risposta che cita un messaggio col codice si archivia senza la citazione, sui numeri della verifica. */
+export async function hideQuotedCode(db: Database, session: { id: string }, quoted: string) {
+  return hasInboundCode(quoted) && await verificationNumber(db, session.id);
+}
+
+/**
+ * `true` = il messaggio non va in archivio, eventi, webhook né bot: porta un codice creato su questo numero, oppure è in
+ * entrata su un numero usato per la verifica e ha la forma del codice (la riga del codice dura circa un'ora, la cronologia
+ * del telefono si rilegge anche dopo). Il numero si raccoglie solo da un testo diretto, di cui restano numero e nome profilo.
+ */
+export async function receiveInboundCode(db: Database, session: { id: string }, m: any, lidPhone?: LidPhone): Promise<boolean> {
+  if (m.fromMe === true || !hasInboundCode(m.body, m.caption)) return false;
+  const row = await matchingCode(db, session, m);
+  if (!row) return verificationNumber(db, session.id);
+  // Vale il primo messaggio: lo si prenota con un solo UPDATE, così un secondo mittente non lo supera mentre si cerca il numero.
+  const [claimed] = await db.query(
+    `UPDATE inbound_verifications v SET received_at=now() WHERE id=$1 AND state='pending' AND received_at IS NULL AND expires_at>now()
+       AND EXISTS(SELECT 1 FROM inbound_verification_settings s WHERE s.installation_id=v.installation_id AND s.session_id=v.session_id AND s.enabled)
+     RETURNING id`, [row.id]);
+  if (claimed) {
+    // La ricerca del numero (fino a 5 s) sta fuori da ogni transazione: non tiene né la riga né una connessione.
+    const phone = senderPhone(m) ?? await phoneFromLid(m, lidPhone), name = senderName(m);
+    // Nel frattempo il codice può essere scaduto o annullato: allora non si scrive niente.
+    await db.query(
+      `UPDATE inbound_verifications SET state=$2,phone_cipher=$3,name_cipher=$4 WHERE id=$1 AND state='pending' AND expires_at>now()`,
+      [claimed.id, phone ? 'received' : 'number_hidden', phone ? seal(phone) : null, name ? seal(name) : null]);
+  }
+  return true;
+}
+
+/** La riga del codice, se il messaggio è un testo diretto verso il numero per cui è stato creato. */
+async function matchingCode(db: Database, session: { id: string }, m: any): Promise<{ id: string } | undefined> {
+  if (m.fromMe !== false || !['chat', 'text', undefined].includes(m.type) || typeof m.body !== 'string' || m.body.length > 1000 || m.isGroupMsg) return;
+  const from = wid(m.from);
+  if (!from.endsWith('@c.us') && !from.endsWith('@lid')) return;
+  if (wid(m.chatId).endsWith('@g.us')) return;
   const code = m.body.match(IN_TEXT)?.[0];
-  if (!code) return false;
-  return db.transaction(async tx => {
-    const row = (await tx.query(
-      `SELECT v.id,v.state,v.expires_at,COALESCE(s.enabled,false) AS enabled FROM inbound_verifications v
-       LEFT JOIN inbound_verification_settings s ON s.installation_id=v.installation_id AND s.session_id=v.session_id
-       WHERE v.code_hash=$1 AND v.session_id=$2 FOR UPDATE OF v`, [inboundCodeHash(code), session.id])).rows[0];
-    if (!row) return false;
-    // Vale il primo messaggio: un secondo mittente con lo stesso codice non cambia l'esito.
-    if (row.state === 'pending' && row.enabled && new Date(row.expires_at) > new Date()) {
-      const phone = senderPhone(m);
-      await tx.query('UPDATE inbound_verifications SET state=$2,phone_cipher=$3,received_at=now() WHERE id=$1',
-        [row.id, phone ? 'received' : 'number_hidden', phone ? seal(phone) : null]);
-    }
-    return true;
-  });
+  if (!code) return;
+  return (await db.query('SELECT id FROM inbound_verifications WHERE code_hash=$1 AND session_id=$2', [inboundCodeHash(code), session.id]))[0];
 }

@@ -202,3 +202,33 @@ for(const existingApp of [false,true])for(const existingUser of [false,true])tes
   assert.equal(configuration.body.configuration.clientSecret,'Generated-Test-Client-Secret');
  }finally{await f.h.close();}
 });
+
+test('Technical credentials can never expire, change expiry and renew on use without changing the secret',async()=>{
+ const f=await setup();try{
+  const DAY=86400000,put=(id:string,input:any)=>f.h.request('/v1/onboarding/presenters/'+id,'PUT',input);
+  const row=async(id:string)=>(await f.h.store.query('SELECT expires_at,auto_renew_days FROM onboarding_presenters WHERE id=$1',[id]))[0];
+  const g=await f.grant({expiresAt:null});assert.equal(g.expiresAt,null);assert.equal(g.autoRenewDays,null);
+  const lookup={schemaVersion:1,sourceId,appId:declaredApp,deployment:metadata,email:body.localUser.email},ok=async()=>(await f.post(g,'login-context',lookup)).status;
+  assert.equal(await ok(),201);
+  // modifica della scadenza
+  const at=new Date(Date.now()+10*DAY).toISOString();let r=await put(g.id,{expiresAt:at});assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.expiresAt,at);assert.equal(r.body.secret,undefined);assert.equal(await ok(),201);
+  assert.equal(new Date((await row(g.id)).expires_at).toISOString(),at,'senza rinnovo automatico la data non si muove');
+  for(const bad of [{expiresAt:new Date(Date.now()-DAY).toISOString()},{expiresAt:new Date(Date.now()+400*DAY).toISOString()},{expiresAt:null,autoRenewDays:30},{autoRenewDays:0},{autoRenewDays:367}])assert.equal((await put(g.id,bad)).status,400,JSON.stringify(bad));
+  // rinnovo automatico: riparte a ogni uso
+  r=await put(g.id,{autoRenewDays:30});assert.equal(r.status,200);assert.equal(r.body.autoRenewDays,30);
+  await f.h.store.query("UPDATE onboarding_presenters SET expires_at=now()+interval '2 days' WHERE id=$1",[g.id]);assert.equal(await ok(),201);
+  const renewed=new Date((await row(g.id)).expires_at).getTime();assert(Math.abs(renewed-Date.now()-30*DAY)<60000);
+  assert.equal(await ok(),201);assert.equal(new Date((await row(g.id)).expires_at).getTime(),renewed,'una sola scrittura al giorno');
+  const audits=await f.h.store.query("SELECT count(*)::int AS n FROM audit WHERE action='onboarding.presenter.renew'");assert.equal(audits[0].n,1);
+  // una richiesta con segreto sbagliato non rinnova; scaduta resta scaduta finché un admin non la riapre
+  await f.h.store.query("UPDATE onboarding_presenters SET expires_at=now()+interval '2 days' WHERE id=$1",[g.id]);
+  assert.equal((await f.post({...g,secret:'sbagliato'},'login-context',lookup)).status,401);assert(new Date((await row(g.id)).expires_at).getTime()<Date.now()+3*DAY);
+  await f.h.store.query("UPDATE onboarding_presenters SET expires_at=now()-interval '1 second' WHERE id=$1",[g.id]);assert.equal(await ok(),401);
+  // mai: spegne il rinnovo e riapre con lo stesso segreto; altre modifiche non toccano la scadenza
+  r=await put(g.id,{expiresAt:null});assert.equal(r.status,200);assert.equal(await ok(),201);assert.deepEqual(await row(g.id),{expires_at:null,auto_renew_days:null});
+  assert.equal((await put(g.id,{enabled:true})).status,200);assert.equal((await row(g.id)).expires_at,null);
+  const created=await f.grant({expiresAt:undefined,autoRenewDays:45});assert(Math.abs(new Date(created.expiresAt).getTime()-Date.now()-45*DAY)<60000);
+  assert.equal((await f.h.request('/v1/onboarding/presenters','POST',{name:'x',deploymentIdentity:'y'})).status,400);
+  assert.equal((await put(g.id,{enabled:false})).status,200);assert.equal(await ok(),401,'mai non supera la revoca');
+ }finally{await f.h.close();}
+});

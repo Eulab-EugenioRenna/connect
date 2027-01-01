@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import {guardSeats,seatHolders,seatLimit} from './seats.js';
 import {randomUUID} from 'node:crypto';
-import {authenticatePresenter,issuePresenter} from './onboarding-bootstrap.js';
+import {authenticatePresenter,issuePresenter,presenterExpiry} from './onboarding-bootstrap.js';
 import {Database,audit} from './database.js';
 import {IdentitiesService,ProviderPasswordRejected} from './identities.service.js';
 import {CatalogSourceService} from './catalog-source.service.js';
@@ -322,15 +322,21 @@ export class OnboardingService implements OnApplicationBootstrap,OnModuleDestroy
   }
 
   issuePresenter(body:Parameters<typeof issuePresenter>[1],actor:string){return issuePresenter(this.db,body,actor);}
-  listPresenters(){return this.db.query('SELECT id,name,deployment_identity,verified_origins,verified_app_id,enabled,expires_at,bound_source_id,created_at FROM onboarding_presenters ORDER BY created_at DESC');}
+  listPresenters(){return this.db.query('SELECT id,name,deployment_identity,verified_origins,verified_app_id,enabled,expires_at,auto_renew_days,bound_source_id,created_at FROM onboarding_presenters ORDER BY created_at DESC');}
+  /** Un campo assente resta com'è. Con expiresAt null (mai) il rinnovo automatico si spegne. */
   async updatePresenter(id:string,body:z.infer<typeof import('./onboarding.schemas.js').presenterUpdateSchema>,actor:string){
-    if(body.expiresAt&&(new Date(body.expiresAt)<=new Date()||new Date(body.expiresAt).getTime()>Date.now()+366*86400000))throw new BadRequestException('Scadenza tecnica non valida');
     const credential=body.rotateSecret?secret():null;
-    await this.db.transaction(async tx=>{
-      if(!(await tx.query('UPDATE onboarding_presenters SET enabled=COALESCE($2,enabled),expires_at=COALESCE($3,expires_at),secret_hash=COALESCE($4,secret_hash) WHERE id=$1 RETURNING id',[id,body.enabled??null,body.expiresAt??null,credential?hash(credential):null])).rows.length)throw new NotFoundException();
-      await audit(tx,actor,'onboarding.presenter.update',id,{enabled:body.enabled,expiresAt:body.expiresAt,rotated:!!credential});
+    const saved=await this.db.transaction(async tx=>{
+      const current=(await tx.query('SELECT enabled,expires_at,auto_renew_days,secret_hash FROM onboarding_presenters WHERE id=$1 FOR UPDATE',[id])).rows[0] as any;
+      if(!current)throw new NotFoundException();
+      const expires:Date|null=body.expiresAt!==undefined||body.autoRenewDays?presenterExpiry(body.expiresAt,body.autoRenewDays,current.expires_at):current.expires_at;
+      const autoRenewDays:number|null=expires===null?null:body.autoRenewDays!==undefined?body.autoRenewDays:current.auto_renew_days;
+      await tx.query('UPDATE onboarding_presenters SET enabled=$2,expires_at=$3,auto_renew_days=$4,secret_hash=$5 WHERE id=$1',[id,body.enabled??current.enabled,expires,autoRenewDays,credential?hash(credential):current.secret_hash]);
+      const iso=(value:any)=>value?new Date(value).toISOString():null;
+      await audit(tx,actor,'onboarding.presenter.update',id,{enabled:body.enabled,previousExpiresAt:iso(current.expires_at),expiresAt:iso(expires),autoRenewDays,rotated:!!credential});
+      return {expiresAt:iso(expires),autoRenewDays};
     });
-    return {id,...(credential?{secret:credential}:{}),...(body.enabled!==undefined?{enabled:body.enabled}:{})};
+    return {id,...saved,...(credential?{secret:credential}:{}),...(body.enabled!==undefined?{enabled:body.enabled}:{})};
   }
   async configuration(source:SourceRow){
     if(source.integration_approved===false){

@@ -1,0 +1,13 @@
+[Unit]
+Description=Backup giornaliero di EULAB Connect (database e profili WhatsApp)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=gha
+Group=gha
+ExecStart=/srv/connect/deploy/scripts/backup.sh giornaliero
+TimeoutStartSec=1h
+Nice=10
+IOSchedulingClass=idle

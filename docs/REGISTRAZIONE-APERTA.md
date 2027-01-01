@@ -207,4 +207,4 @@ Pulizia periodica (`OpenRegistrationService.sweep`, ogni 10 minuti dall'API; nei
 | Righe di cancellazione (`open_registration.delete*`: identificativo opaco e motivo) | senza scadenza | restano come prova |
 | **Backup del database** | gli ultimi `CONNECT_BACKUP_KEEP` (3), ruotati solo quando se ne fa uno nuovo | **non automatica**: vedi sotto |
 
-**Backup.** `deploy/scripts/backup.sh` ne conserva tre e ne toglie uno solo quando ne nasce uno nuovo, cioè a ogni deploy. Una persona cancellata resta quindi nei backup finché non sono ruotati, e senza deploy il tempo non ha limite. Se si ripristina un backup, le cancellazioni fatte dopo la sua data si perdono: servirebbe un elenco delle cancellazioni fuori dal database da ripassare dopo il ripristino, che oggi non esiste. Un limite di età dei backup va deciso con una carta.
+**Backup.** `deploy/scripts/backup.sh` gira ogni notte e conserva gli ultimi due. Una persona cancellata resta quindi nei backup per circa due giorni. Se si ripristina un backup, le cancellazioni fatte dopo la sua data si perdono: servirebbe un elenco delle cancellazioni fuori dal database da ripassare dopo il ripristino, che oggi non esiste.

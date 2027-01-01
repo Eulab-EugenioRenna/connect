@@ -91,6 +91,17 @@ export class AutomationService {
   const d=rows[0];if(!d||!(credential?equalSecret(credential,d.credential_hash):p.subject===d.actor))throw new NotFoundException('Delega non trovata');return d;
  }
  async get(i:string,id:string,p:Principal,credential?:string){return delegationView(await this.owned(i,id,p,credential));}
+ /**
+  * Groups of the delegation's number, with their members. Read only. The delegation itself covers sending:
+  * here the person who created it must also hold whatsapp.read now.
+  */
+ async groups(i:string,id:string,p:Principal,credential:string){
+  const d=await this.owned(i,id,p,credential);
+  if(d.channel!=='whatsapp'||!d.archive_id)throw new ForbiddenException('delegation_scope_mismatch');
+  const rights=await this.current({...d,functions:[...d.functions,'whatsapp.read']});if(!rights.allowed)throw new ForbiddenException(rights.reason);
+  const rows=await this.db.query<any>('SELECT chat_id,name,members,updated_at FROM wa_groups WHERE archive_id=$1 AND wa_archive_serves($1::uuid,$2::uuid) ORDER BY lower(name),chat_id',[d.archive_id,i]);
+  return {groups:rows.map(g=>({id:g.chat_id,name:g.name,members:g.members,updatedAt:new Date(g.updated_at).toISOString()}))};
+ }
  async verify(i:string,id:string,p:Principal,credential:string|undefined,scope:{purpose:string;channel:string;functions:string[]}){
   const d=await this.owned(i,id,p,credential);
   if(d.purpose!==scope.purpose||d.channel!==scope.channel||scope.functions.some(f=>!d.functions.includes(f)))return {allowed:false,reason:'delegation_scope_mismatch'};

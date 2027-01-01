@@ -13,8 +13,13 @@ const personName=z.string().trim().min(1).max(80);
 const permission=key;
 export const deploymentMetadataSchema=z.object({name:z.string().trim().min(1).max(200),environment:z.enum(['development','staging','production']),
  origins:z.array(origin).min(1).max(20),catalogUrl:z.string().url().max(2000).optional(),oidcCallbacks:z.array(z.string().url().max(2000)).max(20).default([])}).strict();
-export const presenterSchema=z.object({name:z.string().trim().min(1).max(200),deploymentIdentity:z.string().trim().min(1).max(300),verifiedOrigins:z.array(origin).max(20).default([]),verifiedAppId:key.optional(),expiresAt:z.string().datetime()}).strict();
-export const presenterUpdateSchema=z.object({enabled:z.boolean().optional(),expiresAt:z.string().datetime().optional(),rotateSecret:z.boolean().default(false)}).strict();
+/** expiresAt null = mai. autoRenewDays: a ogni uso la scadenza torna ad almeno N giorni; null = nessun rinnovo. */
+const presenterExpiry={expiresAt:z.string().datetime().nullable().optional(),autoRenewDays:z.number().int().min(1).max(366).nullable().optional()};
+const coherentExpiry=(v:{expiresAt?:string|null;autoRenewDays?:number|null})=>!(v.expiresAt===null&&v.autoRenewDays);
+const coherentMessage={message:'Una credenziale senza scadenza non ha rinnovo automatico',path:['autoRenewDays']};
+export const presenterSchema=z.object({name:z.string().trim().min(1).max(200),deploymentIdentity:z.string().trim().min(1).max(300),verifiedOrigins:z.array(origin).max(20).default([]),verifiedAppId:key.optional(),...presenterExpiry}).strict()
+ .refine(v=>v.expiresAt!==undefined||!!v.autoRenewDays,{message:'Indica scadenza, rinnovo automatico o nessuna scadenza',path:['expiresAt']}).refine(coherentExpiry,coherentMessage);
+export const presenterUpdateSchema=z.object({enabled:z.boolean().optional(),...presenterExpiry,rotateSecret:z.boolean().default(false)}).strict().refine(coherentExpiry,coherentMessage);
 export const ssoConfigurationSchema=z.object({issuer:z.string().url().max(2000),clientId:z.string().min(1).max(200),redirectUri:z.string().url().max(2000),clientSecret:z.string().min(1).max(2000).optional()}).strict();
 const common={schemaVersion:z.literal(1),appId:key,sourceId,deployment:deploymentMetadataSchema.optional()};
 export const sourceConfigurationSchema=z.object(common).strict();

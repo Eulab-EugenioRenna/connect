@@ -4,8 +4,9 @@ import {createDecipheriv,createHmac,hkdfSync,timingSafeEqual} from 'node:crypto'
 import path from 'node:path';
 import {required} from '../../api/src/config.js';
 import {readChatIds} from './openwa-history.js';
-import {openChatInPage} from './openwa-page.js';
-export {openChatInPage};
+import {readGroupMembers} from './group-sync.js';
+import {lidPhoneInPage,openChatInPage} from './openwa-page.js';
+export {lidPhoneInPage,openChatInPage};
 /** The provider said no before sending anything: the message did not leave. */
 export class ProviderRejected extends Error {}
 /** Verified on the phone: no outgoing message appeared. Safe to try again. */
@@ -160,6 +161,10 @@ export interface WaClient {
  messageAck?(id:string):Promise<number|null>;
  /** Opens the chat in WhatsApp Web without writing in it: media can be sent only to an open chat. chatId: where to send (it may be a private «@lid» id). */
  openChat?(to:string):Promise<{state:'exists'|'opened'|'missing'|'unsupported';chatId:string|null;via:string}>;
+ /** The phone id (…@c.us) WhatsApp Web already holds for a private «@lid» id, or null. Sends nothing. */
+ lidPhone?(lid:string):Promise<string|null>;
+ /** Members of a group this number belongs to. Reads only. */
+ groupMembers?(id:string):Promise<Array<{id:string;admin:boolean}>>;
 }
 // Only this adapter depends on OpenWAUnlocked's lifecycle and method names.
 export class OpenWaAdapter {
@@ -226,6 +231,8 @@ export class OpenWaAdapter {
    checkNumber:async to=>{const r=await raw.checkNumberStatus(to);return r?.status===404?404:r?.numberExists===true||r?.status===200?200:null;},
    messageAck:async id=>{const m=await raw.getMessageById(id);return m&&typeof m.ack==='number'?m.ack:null;},
    openChat:to=>raw.evaluate(openChatInPage,to),
+   lidPhone:lid=>raw.evaluate(lidPhoneInPage,lid),
+   groupMembers:id=>raw.evaluate(readGroupMembers,id),
    // Logout uses the public evaluate API. Failure remains unconfirmed in audit.
    logout:async()=>await raw.evaluate(()=>{const api=(globalThis as any).WAPI;if(typeof api?.logout!=='function')throw new Error('LOGOUT_NOT_SUPPORTED');return api.logout();},undefined)===true,
    kill:()=>raw.stop('eulab-stop')
