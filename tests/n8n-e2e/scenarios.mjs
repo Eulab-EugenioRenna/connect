@@ -166,6 +166,8 @@ await scenario('S09','Tetto giornaliero della connessione: oltre il limite nessu
   before=await count();
   const [over]=await c.operation([c.send(PRIVATE_CHAT,'oltre il tetto')]);
   assert.equal(over.errorCode,'n8n_daily_send_limit_reached',operationText(over));assert.equal(over.errorKind,'daily_limit');assert.match(over.error,/daily sending limit/);
+  const [onErrorOutput]=await c.operation([c.send(PRIVATE_CHAT,'oltre il tetto, uscita di errore')],{},{errorOutput:true});
+  assert.match(onErrorOutput.error,/daily sending limit/,operationText(onErrorOutput));assert.equal(onErrorOutput.state,undefined);
   const external=await refused('T-0001');assert.deepEqual([external.status,external.code],[429,'n8n_daily_send_limit_reached']);await quiet(before);
   return `limite predefinito ${original}, abbassato a ${n+1} per la prova; il nodo mostra: «${over.error}»; template 2: HTTP 429`;
  }finally{await q('UPDATE n8n_connections SET daily_send_limit=$2 WHERE id=$1',[state.connection,original]);}
@@ -248,7 +250,8 @@ await scenario('S15','Agente AI: la variante «strumento» del nodo non offre e 
  const types=await call('http://n8n:5678/types/nodes.json',{headers:{'browser-id':'eulab-e2e',cookie:state.cookie}});
  const tool=types.body.find(t=>t.name==='n8n-nodes-eulab-connect.eulabConnectTool');
  assert(tool,'n8n non espone la variante strumento: la prova non dice nulla');
- const offered=tool.properties.filter(p=>p.name==='resource'&&p.displayOptions?.show?.['@tool']).flatMap(p=>p.options.map(o=>o.value));
+ // `__CUSTOM_API_CALL__` lo aggiunge n8n a ogni nodo con credenziale: non esegue nulla in questo nodo.
+ const offered=tool.properties.filter(p=>p.name==='resource'&&p.displayOptions?.show?.['@tool']).flatMap(p=>p.options.map(o=>o.value)).filter(v=>v!=='__CUSTOM_API_CALL__');
  assert.deepEqual(offered,['message','permission','session']);
  const {connection,credential}=await readingConnection();
  const openAi=(await rest('POST','/rest/credentials',{name:'Modello finto',type:'openAiApi',data:{apiKey:'solo-di-prova',url:'http://llm:4100/v1'}})).id;

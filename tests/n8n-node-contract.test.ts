@@ -23,10 +23,11 @@ test('nodo n8n: ogni codice d\'errore delle route n8n ha un testo leggibile',asy
 test('template 02: un invio rifiutato risponde con un codice di errore',async()=>{
  const flow=JSON.parse(await readFile('examples/n8n/02-evento-esterno-invio-idempotente.json','utf8'));
  const node=(name:string)=>flow.nodes.find((n:any)=>n.name===name);
- assert.equal(node('Invia').onError,'continueErrorOutput');
- const [success,failure]=flow.connections.Invia.main;
- assert.deepEqual(success.map((c:any)=>c.node),['Rispondi con lo stato']);
- assert.deepEqual(failure.map((c:any)=>c.node),['Rispondi invio rifiutato']);
- assert.equal(node('Rispondi invio rifiutato').type,'n8n-nodes-base.respondToWebhook');
+ const next=(name:string)=>flow.connections[name].main.map((branch:any[])=>branch.map(c=>c.node));
+ // Il fallimento non deve fermare il workflow (risposta 200 vuota su n8n 1.x): lo riconosce la mancanza di `state`.
+ assert.equal(node('Invia').onError,'continueRegularOutput');
+ assert.deepEqual(next('Invia'),[['Invio accettato?']]);
+ assert.equal(node('Invio accettato?').parameters.conditions.conditions[0].leftValue,'={{ $json.state }}');
+ assert.deepEqual(next('Invio accettato?'),[['Rispondi con lo stato'],['Rispondi invio rifiutato']]);
  assert.match(node('Rispondi invio rifiutato').parameters.options.responseCode,/502/);
 });

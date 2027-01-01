@@ -102,6 +102,8 @@ A ogni richiesta Connect ricontrolla identità, appartenenza, ruolo, funzioni ac
 
 **Azioni** — Conversation: Get Many, Get Messages. Message: Send Text, Get Delivery Status, Withdraw. Permission: Verify. Session: Get Many. Il nodo si può usare anche come strumento di un agente AI, **esclusa la lettura** delle conversazioni: la variante strumento non la offre e la rifiuta anche se scritta a mano nel workflow.
 
+**Quando un invio fallisce:** senza impostazioni il nodo si ferma con il motivo. Con **On Error → Continue** l'elemento porta `error`, `errorCode` (es. `license_expired`, `n8n_daily_send_limit_reached`) e `httpStatus`: si riconosce perché non ha `state`. Con **Continue (Using Error Output)** arriva sull'uscita di errore, ma n8n tiene solo il messaggio in `error`.
+
 **Chiave di idempotenza:** due invii con la stessa chiave devono produrre un solo messaggio. Il nodo la ricava da esecuzione, nodo ed elemento, così un nuovo tentativo di n8n non duplica e una nuova esecuzione invia di nuovo. Puoi fissarne una tua (8–128 caratteri: lettere, cifre, `_`, `-`).
 
 **Esiti:** `queued`, `sending`, `sent`, `cancelled`, `failed`, `uncertain`. `uncertain` significa che il messaggio potrebbe essere partito: né Connect né il nodo lo rimandano. `failed` e `uncertain` non generano eventi: vanno letti con Get Delivery Status.

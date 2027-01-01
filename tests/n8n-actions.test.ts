@@ -99,12 +99,14 @@ test('n8n verify: checks current author permissions without accepting a subject 
  }finally{await h.close();}
 });
 
-test('n8n actions: no archive reading route, and a revoked connection cannot list sessions',async()=>{
+test('n8n actions: no archive reading without the read scope, and a revoked connection cannot list sessions',async()=>{
  const h=await actionsFixture();try{
   const c=await h.connect();
-  for(const path of [`/archives/${h.archive}/conversations`,`/archives/${h.archive}/conversations/chat/messages`, `/archives/${h.archive}/messages`]){
-   assert.equal((await h.call(c,path)).status,404,path);
+  // Le due rotte di lettura (EUL-2931) negano chi non ha `n8n.read`; non ne esistono altre.
+  for(const path of [`/archives/${h.archive}/conversations`,`/archives/${h.archive}/messages`]){
+   const r=await h.call(c,path);assert.equal(r.status,403,path);assert.equal(r.body.message,'scope_not_granted',path);
   }
+  assert.equal((await h.call(c,`/archives/${h.archive}/conversations/chat/messages`)).status,404);
   const revoked=await h.request('/v1/admin/n8n-connections/'+c.id,'DELETE',undefined,h.admin);
   assert.equal(revoked.status,200,revoked.text);
   const denied=await h.call(c,'/sessions');

@@ -83,15 +83,16 @@ export class EulabConnect implements INodeType {
 			} catch (error) {
 				const failure = describeFailure(error, operation);
 				if (this.continueOnFail()) {
-					// `error` sull'elemento: senza, n8n manda un errore con più campi sull'uscita «riuscito».
-					returnData.push({
-						json: failure.json,
-						error: new NodeOperationError(this.getNode(), failure.message, {
+					const item: INodeExecutionData = { json: failure.json, pairedItem: { item: itemIndex } };
+					// «Continue (Using Error Output)»: n8n manda sull'uscita di errore solo gli elementi con
+					// `error` (e ne tiene il solo messaggio). Negli altri casi restano codice e stato HTTP.
+					if (this.getNode().onError === 'continueErrorOutput') {
+						item.error = new NodeOperationError(this.getNode(), failure.message, {
 							itemIndex,
 							description: failure.description,
-						}),
-						pairedItem: { item: itemIndex },
-					});
+						});
+					}
+					returnData.push(item);
 					continue;
 				}
 				throw new NodeOperationError(this.getNode(), failure.message, {

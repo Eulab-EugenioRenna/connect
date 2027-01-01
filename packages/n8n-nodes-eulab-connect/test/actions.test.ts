@@ -459,12 +459,25 @@ test('conversation: the AI tool variant of the node reads nothing', async () => 
 	}
 });
 
-test('continue on fail marks the item as failed, so that the error output receives it', async () => {
-	const { out } = await run(
-		(_req, reply) => json(reply, 403, { message: 'license_expired' }),
-		{ params: send, continueOnFail: true },
+test('continue on fail: only the error output needs the item marked as failed', async () => {
+	// n8n sostituisce il JSON di un elemento con `error` con il solo messaggio: si marca solo quando serve.
+	const server = await startServer((_req, reply) =>
+		json(reply, 403, { message: 'license_expired' }),
 	);
-	assert.match(String(out[0].error?.message), /license has expired/);
-	assert.equal(out[0].json.errorCode, 'license_expired');
-	assert.equal(out[0].json.httpStatus, 403);
+	try {
+		for (const [onError, marked] of [
+			['continueRegularOutput', false],
+			['continueErrorOutput', true],
+		] as const) {
+			const context = fakeExecute({ url: server.url, params: send, continueOnFail: true }) as any;
+			const node = context.getNode();
+			context.getNode = () => ({ ...node, onError });
+			const [out] = await new EulabConnect().execute.call(context);
+			assert.equal(out[0].error !== undefined, marked, onError);
+			assert.equal(out[0].json.errorCode, 'license_expired');
+			assert.equal(out[0].json.httpStatus, 403);
+		}
+	} finally {
+		await server.close();
+	}
 });
