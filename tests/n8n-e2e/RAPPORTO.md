@@ -2,6 +2,21 @@
 
 27/12/2026 · codice di Connect e del nodo al commit `7248017`, pacchetto `n8n-nodes-eulab-connect` 0.1.0.
 
+## Terza prova: avviso di abbonamento (EUL-2932)
+
+02/01/2027 · nodo 0.4.0, codice del commit `68688ea` (la prova è girata sulla cartella di lavoro prima del commit,
+senza modifiche al codice dopo: per questo i log citano il commit di partenza `4096835`).
+
+| n8n | Node | Scenari | Log |
+|---|---|---|---|
+| **1.123.112** | 24.22.3 | **16 su 16** | [esiti-n8n-1.123.112.txt](log/esiti-n8n-1.123.112.txt) |
+| **3.7.6** | 26.15.1 | **16 su 16** | [esiti-n8n-3.7.6.txt](log/esiti-n8n-3.7.6.txt) |
+
+- Nuovo: **S16** (template 04 con una connessione `n8n.billing`: pagamento fallito → avviso, rinnovo → niente,
+  disdetta → avviso). Il ruolo di amministratore è riletto dal finto servizio identità a ogni consegna.
+- L'evento nasce dalla funzione usata dal servizio pagamenti; il percorso dal webhook Stripe (finto) è in
+  `tests/n8n-billing.test.ts`. Stripe vero non è provato.
+
 ## Seconda prova: lettura delle conversazioni e rilievi corretti (EUL-2931)
 
 02/01/2027 · nodo 0.3.0, codice al commit `221497d`.
