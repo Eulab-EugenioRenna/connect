@@ -197,3 +197,21 @@ La versione 0.12.0 aggiunge `client.automations().withdraw(id, credential, origi
 ## Registrazione aperta con il telefono (prossima versione)
 
 Per le app senza account EULAB (es. prenotazione dei posti): `@eulab/connect/open-registration` fa nome + telefono → codice → sessione nella pagina, con token del dispositivo di 180 giorni e `resume` senza codice. `ConnectServer.openRegistrationLink(phones)` serve al backend per il passaggio da un elenco proprio. Guida completa (configurazione di Connect e del realm SSO, esempio, errori, migrazione dalla riserva): `docs/REGISTRAZIONE-APERTA.md` nel repository Connect; esempio in `examples/open-registration/index.html`.
+
+## Ciclo della squadra: ruoli, revoca e ripristino (prossima versione)
+
+`application.team` usa la sessione dell'operatore: installazione, azienda e app vengono dall'associazione verificata a ogni chiamata e non si passano mai. Le modifiche richiedono la funzione `team.manage` e restano dentro la delega di chi le chiede.
+
+| Metodo | Effetto |
+| --- | --- |
+| `overview(sessionId)` | Ruoli, funzioni e persone collegate, con `subject`, `localUserId` e `accessRevoked` |
+| `createUser(sessionId, input)` | Solo creazione. Il replay identico risponde `already_linked`; con dati o ruoli diversi è rifiutato (409) e non sovrascrive nulla |
+| `createRole` / `updateRole` / `deleteRole` | Ruoli dell'azienda in questa app |
+| `setRoles(sessionId, subject, roleIds)` | Sostituisce i ruoli; con almeno un ruolo riapre anche un accesso revocato |
+| `revoke(sessionId, subject)` | Toglie accesso e ruoli di **questa sola app**. Identità, appartenenza e altre app restano |
+| `restore(sessionId, subject)` | Solo se la persona ha ancora un ruolo; dopo `revoke` usare `setRoles` |
+
+- **Profilo.** Nome, email e username appartengono all'identità EULAB, condivisa tra le app: il prodotto non li modifica da qui. `createUser` non serve ad aggiornarli, e cambiare i dati del profilo locale non cambia quelli in Connect.
+- **Sessioni aperte.** La persona revocata riceve `access_denied` alla prima richiesta, poi `session_expired`. Dopo il ripristino rientra con un nuovo accesso.
+- **Posti del piano.** `setRoles`, `restore` e `createUser` possono rispondere `ConnectApiError` 409 `seat_limit_reached`: nulla viene modificato.
+- **Esiti incerti.** Ogni mutazione parte una volta sola. Se la risposta non arriva o non è un rifiuto 4xx, l'errore è `team_outcome_uncertain` (per `createUser`: `mirror_outcome_uncertain`): leggere `overview` prima di decidere se ripetere. Per `createRole` questo evita ruoli doppi.

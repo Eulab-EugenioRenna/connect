@@ -3,9 +3,10 @@
 Versione pubblicata su npm (`latest`): **0.14.0**. Le note delle versioni precedenti restano com'erano.
 
 ## Prossima versione (candidata, non ancora pubblicata)
+- `ConnectApplication.team`: oltre a `createUser`, `overview`, `createRole`, `updateRole`, `deleteRole`, `setRoles`, `revoke`, `restore` con la sessione dell'operatore. Nessun reinvio automatico; esito non certo = `team_outcome_uncertain`.
 - Registrazione aperta con il telefono: `@eulab/connect/open-registration` (esportato anche da `@eulab/connect/browser`). `ConnectOpenRegistration` con `start`, `verify`, `resume`, `accessToken`, `request`, `signOut`: nome + telefono → codice → sessione nella pagina; token del dispositivo di 180 giorni, revocabile, e `resume` senza codice dalle volte dopo. Errori tipizzati (`OpenRegistrationError.code`). Guida: `docs/REGISTRAZIONE-APERTA.md` del repository; esempio in `examples/open-registration`.
 - `ConnectServer.openRegistrationLink(phones)`: per il passaggio dalla riserva, ritrova gli identificativi opachi dei numeri già noti all'app.
-- `ConnectServer.createInboundVerification()` e `inboundVerificationResult(code)`: verifica in entrata da WhatsApp (`docs/VERIFICA-IN-ENTRATA.md`); richiede la migrazione **030** e l'interruttore dell'installazione.
+- `ConnectServer.createInboundVerification()` e `inboundVerificationResult(code)`: verifica in entrata da WhatsApp (`docs/VERIFICA-IN-ENTRATA.md`); richiede la migrazione **030** e l'interruttore dell'installazione. Con `received` e `number_hidden` arriva anche `name`, il nome del profilo WhatsApp (facoltativo, una volta sola; migrazione **032**).
 - Richiede un Connect con migrazioni fino alla **025** e la registrazione aperta accesa per l'app.
 
 ## 0.15.0 (candidata, non ancora pubblicata)

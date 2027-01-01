@@ -2,6 +2,7 @@ import {
   BadRequestException,ConflictException,ForbiddenException,HttpException,Injectable,NotFoundException,
   OnApplicationBootstrap,OnModuleDestroy,ServiceUnavailableException,UnauthorizedException
 } from '@nestjs/common';
+import {guardSeats,seatHolders,seatLimit} from './seats.js';
 import {randomUUID} from 'node:crypto';
 import {authenticatePresenter,issuePresenter,presenterExpiry} from './onboarding-bootstrap.js';
 import {Database,audit} from './database.js';
@@ -29,6 +30,7 @@ const requestStatusProjection=`r.id,r.kind,r.state,r.practice_id,r.created_at,r.
  EXISTS(SELECT 1 FROM app_local_users linked WHERE linked.source_id=r.source_id AND linked.app_id=r.app_id
    AND linked.local_tenant_id=r.local_tenant_id AND linked.local_user_id=r.local_user_id) AS local_linked`;
 
+const noSeat=(limit:number)=>`Posti esauriti: il piano comprende ${limit} utenti. Revoca un accesso o passa a un piano più capiente, poi ripeti`;
 class StepError extends Error {constructor(readonly code:string,message:string,readonly actionRequired=''){super(message);}}
 class PreconditionError extends Error {constructor(readonly missing:{code:string;label:string}[]){super('Prerequisiti mancanti');}}
 
@@ -985,6 +987,11 @@ export class OnboardingService implements OnApplicationBootstrap,OnModuleDestroy
           await this.destroyPassword(request.id,'expired');
           throw new StepError('credential_expired','La credenziale transitoria è scaduta: il richiedente deve ripetere l’accesso','new_request_required');
         }
+        // Senza posto liberi l'account non va creato: la richiesta resta ripetibile con la stessa password.
+        await this.db.transaction(async tx=>{
+         const limit=await seatLimit(tx,context.customerId,source.app_id);
+         if(limit!==null&&(await seatHolders(tx,context.customerId,source.app_id)).size>=limit)throw new StepError('seat_limit_reached',noSeat(limit));
+        });
         let password:string;
         try{password=unsealMigrationValue(request.password_cipher,request.id);}catch{await this.destroyPassword(request.id,'unreadable');throw new StepError('credential_unreadable',credentialMissing,'new_request_required');}
         try{
@@ -1043,6 +1050,7 @@ export class OnboardingService implements OnApplicationBootstrap,OnModuleDestroy
     const mapping=(practice.plan.roles as {localRole:string;roleName:string;permissions:string[]}[]).find(r=>r.localRole===localRole);
     if(!mapping)throw new StepError('role_mapping_missing','Mappatura del ruolo locale mancante: '+localRole);
     return this.db.transaction(async tx=>{
+      const checkSeats=await guardSeats(tx,customerId,source.app_id);
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',['onboarding-role:'+customerId+':'+source.app_id+':'+mapping.roleName]);
       let role=(await tx.query<any>('SELECT id FROM roles WHERE customer_id=$1 AND app_id=$2 AND name=$3 FOR UPDATE',[customerId,source.app_id,mapping.roleName])).rows[0];
       if(role){
@@ -1057,6 +1065,7 @@ export class OnboardingService implements OnApplicationBootstrap,OnModuleDestroy
         await audit(tx,actor,'onboarding.role.create',id,{customerId,appId:source.app_id,localRole,name:mapping.roleName,permissions:mapping.permissions});
       }
       await tx.query('INSERT INTO assignments(subject,customer_id,app_id,role_id) VALUES($1,$2,$3,$4) ON CONFLICT(subject,role_id) DO NOTHING',[subject,customerId,source.app_id,role.id]);
+      try{await checkSeats();}catch(error){throw error instanceof HttpException?new StepError('seat_limit_reached',(error.getResponse() as any).message):error;}
       await audit(tx,actor,'onboarding.assignment.ensure',subject,{customerId,appId:source.app_id,roleId:role.id,localRole});
       return role.id as string;
     });

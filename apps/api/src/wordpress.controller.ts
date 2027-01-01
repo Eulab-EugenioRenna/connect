@@ -5,6 +5,7 @@ import {Admin,RequestContext} from './auth.js';
 import {Database,audit} from './database.js';
 import {ApiInput} from './openapi.js';
 import {parse,uuid,name} from './validation.js';
+import {guardSeats} from './seats.js';
 const syncSchema=z.object({generation:uuid,start:z.boolean().default(false),complete:z.boolean().default(false),users:z.array(z.object({id:z.string().regex(/^[1-9][0-9]{0,14}$/),username:z.string().min(1).max(200),displayName:z.string().max(250),email:z.string().max(250),roles:z.array(z.string().min(1).max(100)).max(50).refine(roles=>!roles.includes('eulab_technician'),'Account tecnico escluso')}).strict()).max(100)}).strict();
 @Controller('v1') @ApiTags('Utenti WordPress') @ApiBearerAuth()
 export class WordPressController {
@@ -50,7 +51,12 @@ export class WordPressController {
    if(!(await tx.query('SELECT subject FROM identities WHERE subject=$1 AND enabled=true',[b.subject])).rows.length)throw new NotFoundException('Identità SSO non disponibile');
    const links=(await tx.query('SELECT subject,local_user_id FROM local_links WHERE installation_id=$1 AND (subject=$2 OR local_user_id=$3)',[id,b.subject,localId])).rows;
    if(links.some(l=>l.subject!==b.subject||l.local_user_id!==localId))throw new ConflictException('Esiste già un altro collegamento: scollegalo prima da Identità e accessi');
-   if(b.enableMembership)await tx.query('INSERT INTO memberships VALUES($1,$2,true) ON CONFLICT(subject,customer_id) DO UPDATE SET enabled=true',[b.subject,site.customer_id]);
+   if(b.enableMembership){
+    const apps=(await tx.query('SELECT app_id FROM assignments WHERE customer_id=$1 AND subject=$2',[site.customer_id,b.subject])).rows.map(r=>r.app_id);
+    const checkSeats=await guardSeats(tx,site.customer_id,apps);
+    await tx.query('INSERT INTO memberships VALUES($1,$2,true) ON CONFLICT(subject,customer_id) DO UPDATE SET enabled=true',[b.subject,site.customer_id]);
+    await checkSeats();
+   }
    if(!(await tx.query('SELECT subject FROM memberships WHERE subject=$1 AND customer_id=$2 AND enabled=true',[b.subject,site.customer_id])).rows.length)throw new ConflictException('Abilita prima l’appartenenza al cliente');
    await tx.query('INSERT INTO local_links VALUES($1,$2,$3) ON CONFLICT(installation_id,local_user_id) DO UPDATE SET subject=$3',[id,localId,b.subject]);await audit(tx,req.principal.subject!,'wordpress.sso.link',id,{...b,localUserId:localId});return {saved:true,subject:b.subject,localUserId:localId};
   });

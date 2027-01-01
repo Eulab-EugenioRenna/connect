@@ -2,6 +2,8 @@ import {createHash,randomBytes,createCipheriv,createDecipheriv,timingSafeEqual} 
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 import {ConnectOnboardingSource,ConnectOnboardingError,ConnectServer,ConnectApiError} from './server.js';
 import type {ApplicationTeamUserInput,ApplicationTeamUserResult} from './server.js';
+import type {TeamOverview,TeamRole,TeamRoleInput,TeamUserAssignment,TeamRevocation,TeamRestore} from './functions.js';
+export type {TeamOverview,TeamUser,TeamRole,TeamRoleInput,TeamUserAssignment,TeamRevocation,TeamRestore} from './functions.js';
 export {ConnectApiError} from './server.js';
 import {ConnectBilling} from './billing.js';
 export type {ApplicationTeamUserInput,ApplicationTeamUserResult} from './server.js';
@@ -275,14 +277,39 @@ export class ConnectApplication {
  })};
  /** All existing Connect services share this authenticated server session. No callback is retried. */
  async services<T>(sessionId:string,operation:(client:ConnectServer,accessToken:string)=>Promise<T>):Promise<T>{return this.withSession(sessionId,false,s=>operation(this.client(s.context),s.tokens.access_token));}
- readonly team={createUser:async(sessionId:string,input:ApplicationTeamUserInput):Promise<ApplicationTeamUserResult>=>this.withSession(sessionId,false,s=>{
+ /** Una sola richiesta per mutazione. Se è partita e non c'è un rifiuto certo (4xx), l'esito va riletto con `team.overview`. */
+ private async changeTeam<T>(sessionId:string,change:(client:ConnectServer,accessToken:string)=>Promise<T>):Promise<T>{
+  let sent=false;
+  try{return await this.services(sessionId,(client,token)=>{sent=true;return change(client,token);});}
+  catch(error){
+   const status=error instanceof ConnectApiError?error.status:0;
+   if(!sent||(status>=400&&status<500)||(error instanceof ConnectApplicationError&&error.code==='session_expired'))throw error;
+   throw new ConnectApiError(status,{code:'team_outcome_uncertain',message:'Esito incerto: rileggi la squadra prima di ripetere'});
+  }
+ }
+ /**
+  * Squadra dell'installazione della sessione: azienda e app non si passano mai. `createUser` crea e basta (il suo replay non
+  * modifica nulla); ruoli, revoca e ripristino sono richieste esplicite. `subject` è quello di `createUser` e `overview`.
+  */
+ readonly team={
+  overview:async(sessionId:string):Promise<TeamOverview>=>this.services(sessionId,(client,token)=>client.teamOverview(token)),
+  createRole:async(sessionId:string,role:TeamRoleInput):Promise<TeamRole>=>this.changeTeam(sessionId,(client,token)=>client.createTeamRole(token,role)),
+  updateRole:async(sessionId:string,roleId:string,role:TeamRoleInput):Promise<TeamRole>=>this.changeTeam(sessionId,(client,token)=>client.updateTeamRole(token,roleId,role)),
+  deleteRole:async(sessionId:string,roleId:string):Promise<{removed:boolean}>=>this.changeTeam(sessionId,(client,token)=>client.deleteTeamRole(token,roleId)),
+  /** Sostituisce i ruoli in questa app; con almeno un ruolo riapre anche l'accesso revocato. */
+  setRoles:async(sessionId:string,subject:string,roleIds:string[]):Promise<TeamUserAssignment>=>this.changeTeam(sessionId,(client,token)=>client.setTeamUserRoles(token,subject,roleIds)),
+  /** Toglie l'accesso e i ruoli di questa sola app: identità, appartenenza e altre app restano. */
+  revoke:async(sessionId:string,subject:string):Promise<TeamRevocation>=>this.changeTeam(sessionId,(client,token)=>client.revokeTeamUser(token,subject)),
+  /** Solo per chi ha ancora un ruolo; dopo `revoke` i ruoli non ci sono più e si usa `setRoles`. */
+  restore:async(sessionId:string,subject:string):Promise<TeamRestore>=>this.changeTeam(sessionId,(client,token)=>client.restoreTeamUser(token,subject)),
+  createUser:async(sessionId:string,input:ApplicationTeamUserInput):Promise<ApplicationTeamUserResult>=>this.withSession(sessionId,false,s=>{
   const u=input.localUser;
   return this.client(s.context).mirrorApplicationUser(s.tokens.access_token,{
    localUserId:u.localUserId,username:u.username||'app-'+digest(JSON.stringify([this.config.sourceId,s.context.binding.installationId,u.localUserId])).slice(0,40),email:u.email,displayName:[u.firstName,u.lastName].join(' '),
    ...(input.initialPassword===undefined?{}:{initialPassword:input.initialPassword,...(input.initialPasswordTemporary===undefined?{}:{initialPasswordTemporary:input.initialPasswordTemporary})}),
    application:{sourceId:this.config.sourceId,localTenantId:s.context.tenant.id,firstName:u.firstName,lastName:u.lastName,role:u.role,permissions:u.permissions,roleIds:input.roleIds}
   });
- })};
+  })};
  async diagnose(email?:string):Promise<ConnectDiagnosticReport>{
   const checks:{code:'configuration'|'discovery'|'source'|'authorization';status:'ok'|'failed'|'not_checked'}[]=[{code:'configuration',status:'ok'}];
   const sso=await this.loadSettings();

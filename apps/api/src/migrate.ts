@@ -128,6 +128,14 @@ try {
       await db.query(await readFile('infra/postgres/030-funzioni-identita-e-verifica-in-entrata.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('030')");
     }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='031'")).rowCount) {
+      await db.query(await readFile('infra/postgres/031-posti-piano.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('031')");
+    }
+    if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='032'")).rowCount) {
+      await db.query(await readFile('infra/postgres/032-verifica-in-entrata-nome.sql','utf8'));
+      await db.query("INSERT INTO schema_migrations(version) VALUES('032')");
+    }
     if (!(await db.query("SELECT 1 FROM schema_migrations WHERE version='033'")).rowCount) {
       await db.query(await readFile('infra/postgres/033-scadenza-credenziali.sql','utf8'));
       await db.query("INSERT INTO schema_migrations(version) VALUES('033')");
