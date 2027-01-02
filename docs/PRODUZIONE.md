@@ -19,8 +19,38 @@ La console di amministrazione di Keycloak (`/sso/admin/`) non è pubblica: Conne
 - `deploy/compose.production.yml`: solo immagini `ghcr.io/eulab-eugeniorenna/connect-{api,bootstrap,migrate,runner,web,keycloak}:<commit>`. Realm, tema e `config.js` sono dentro le immagini.
 - `/srv/connect/.env.production` (600) si crea sul server con `deploy/scripts/init-env.sh <ip> <cidr-ingresso[,cidr...]> <email-admin>`: i segreti nascono lì e non vengono stampati. Conservare a parte `DATA_ENCRYPTION_KEY`.
 - `deploy/scripts/deploy.sh <commit>`: controlli sul file ambiente, pull, controllo dell'età dell'ultimo backup (avvisa se supera le 26 ore, non ne fa uno), avvio, controllo di salute interno su `/admin/`, `/v1/health` e discovery OIDC.
-- Backup: ogni notte alle 03:30 ora italiana il timer `connect-backup` del server lancia `/srv/connect/deploy/scripts/backup.sh` (dump del database con lo schema Keycloak e profili WhatsApp) e tiene gli ultimi 2. Installazione, una volta: copiare `deploy/systemd/*` in `/etc/systemd/system/`, poi `systemctl daemon-reload && systemctl enable --now connect-backup.timer`. Prima di una migrazione che cambia dati: `systemctl start connect-backup.service`.
+- Backup: ogni notte alle 03:30 ora italiana il timer `connect-backup` del server lancia `/srv/connect/deploy/scripts/backup.sh` (dump del database con lo schema Keycloak e profili WhatsApp) e tiene gli ultimi 2. Installazione, una volta: copiare `deploy/systemd/*` in `/etc/systemd/system/`, poi `systemctl daemon-reload && systemctl enable --now connect-backup.timer`. Prima di una migrazione che cambia dati: `systemctl start connect-backup.service`. Se il giro si ferma o le copie si accumulano lo dice il controllo di «Avviso sulle copie».
 - `.github/workflows/deploy.yml`: su `main` costruisce le immagini; il job `production` gira sul runner self-hosted `connect-production` dopo l'approvazione nell'environment `production`, ed è spento finché `CONNECT_DEPLOY_ENABLED` non vale `true`. Ritorno indietro: `workflow_dispatch` con il tag precedente (`/srv/connect/previous-tag`).
+
+## Avviso sulle copie
+
+Il giro di copia tiene le ultime 2 copie: il limite è per numero, quindi se il giro si ferma le copie restano. `.github/workflows/backup-check.yml` lancia `deploy/scripts/check-backup.sh` sul runner `connect-production` due volte al giorno (05:17 e 17:17 UTC), senza dipendere dal timer `connect-backup` né dal deploy. Il giro fallisce, e GitHub manda la mail, se:
+
+- l'ultima copia ha più di 26 ore;
+- restano più di 2 copie del database;
+- nella cartella ci sono altri file: archivi dei profili senza il loro dump, copie interrotte (`.part` ferme da oltre un'ora), file aggiunti a mano;
+- la cartella manca, non è leggibile o è vuota.
+
+Il controllo legge soltanto. Per rimediare: `systemctl status connect-backup.timer connect-backup.service` sul server; i file in più si tolgono a mano.
+
+### Installazione
+
+Si installa insieme alla prossima pubblicazione di Connect, con la stessa carta. Sul server non si copia e non si configura niente.
+
+1. La pubblicazione porta su `main` di GitHub `.github/workflows/backup-check.yml` e `deploy/scripts/check-backup.sh`: il controllo programmato parte da lì, anche prima dell'approvazione del deploy.
+2. Nell'account `Eulab-EugenioRenna`: Settings → Notifications → Actions, mail accesa (basta «solo i giri falliti»).
+3. Prova dell'avviso: Actions → «Controllo copie di Connect» → Run workflow con «prova» accesa. Il giro deve fallire e la mail deve arrivare.
+4. Prova vera: Run workflow senza «prova». Deve essere verde con «Copie in ordine».
+
+La mail dei giri programmati va a chi ha creato il workflow o ha cambiato per ultimo la riga `cron`, non a chi pubblica: il commit che li porta su GitHub deve avere come autore l'account che deve ricevere l'avviso.
+
+Per toglierlo: Actions → «Controllo copie di Connect» → «⋯» → Disable workflow; in modo definitivo si cancellano i due file e la prova `tests/backup-check.test.mjs`.
+
+### Limiti
+
+- Server o runner spenti: il giro resta in coda e GitHub lo annulla dopo 24 ore; la mail di fallimento può non arrivare.
+- Repo pubblico: GitHub spegne i controlli programmati dopo 60 giorni senza attività nel repo; si riaccendono da Actions. Anche il log del giro è pubblico: riporta solo quante copie ci sono e se sono vecchie.
+- GitHub può ritardare o saltare un giro programmato.
 
 Le sezioni che seguono descrivono la preparazione storica dal pacchetto sorgente: il percorso corrente è quello sopra.
 

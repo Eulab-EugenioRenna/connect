@@ -1,0 +1,31 @@
+# Controllo delle copie notturne di Connect (docs/PRODUZIONE.md, «Avviso sulle copie»).
+# Gira sul runner self-hosted del contenitore Connect, indipendente dal timer connect-backup e dal deploy.
+# L'avviso è la mail di GitHub per un giro fallito: niente segreti, niente servizi in più.
+name: Controllo copie di Connect
+
+on:
+  schedule:
+    # Due volte al giorno (UTC), dopo la copia delle 03:30 italiane: se GitHub salta un giro resta l'altro.
+    - cron: '17 5,17 * * *'
+  workflow_dispatch:
+    inputs:
+      prova:
+        description: "Prova dell'avviso: controlla una cartella che non c'è, il giro fallisce e arriva la mail."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  copie:
+    runs-on: [self-hosted, linux, connect-production]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: deploy
+      - name: Copie notturne
+        env:
+          CONNECT_BACKUP_DIR: ${{ inputs.prova && '/srv/connect/backups-prova-avviso' || '/srv/connect/backups' }}
+        run: sh deploy/scripts/check-backup.sh
