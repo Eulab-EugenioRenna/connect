@@ -12,7 +12,7 @@ COPY tsconfig.json ./
 COPY apps/api ./apps/api
 COPY apps/runner/src ./apps/runner/src
 COPY packages/sdk ./packages/sdk
-COPY scripts/build-runtime.mjs scripts/setup-admin.mjs scripts/identity-proof-profile.mjs ./scripts/
+COPY scripts/build-runtime.mjs scripts/setup-admin.mjs scripts/setup-open-registration-sso.mjs scripts/identity-proof-profile.mjs ./scripts/
 RUN npm run build:runtime
 
 FROM dependencies AS web-build
@@ -59,6 +59,8 @@ CMD ["node","api.mjs"]
 
 FROM server-runtime AS bootstrap
 COPY --from=server-build /connect/dist/runtime/bootstrap.mjs ./bootstrap.mjs
+# Preparazione SSO della registrazione aperta: si lancia a mano con `run --rm bootstrap node open-registration-sso.mjs`.
+COPY --from=server-build /connect/dist/runtime/open-registration-sso.mjs ./open-registration-sso.mjs
 CMD ["node","bootstrap.mjs"]
 
 FROM server-runtime AS migrate

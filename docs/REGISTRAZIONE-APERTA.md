@@ -10,11 +10,13 @@ Cosa riceve l'app: `displayName` e `localUserId` (identificativo opaco, diverso 
 ## Cosa serve lato Connect (una volta, a carico di chi amministra)
 1. **Migrazioni 024 e 025** (backup del database prima). Nessun deploy parte da qui: produzione solo con approvazione.
 2. **Interruttore per app** in EULAB Admin → app → *Registrazione aperta*: acceso, funzioni apribili (per la prenotazione: prenota, disdici, i miei posti), tetto giornaliero di invii. Con l'interruttore spento l'app non cambia comportamento.
-3. **Provider del codice** (`OPEN_REGISTRATION_PROVIDER` = `whatsapp` o `sms`) e `OPEN_REGISTRATION_ALLOW_REAL_SEND=yes`: **l'ok di Eugenio**, nessun invio reale parte senza. In produzione anche `OPEN_REGISTRATION_COUNTRIES=39` e `OPEN_REGISTRATION_PROXY_HOPS=1`. Dettagli in REGISTRAZIONE-APERTA-API.md.
+3. **Provider del codice** (`OPEN_REGISTRATION_PROVIDER` = `whatsapp` o `sms`) e `OPEN_REGISTRATION_ALLOW_REAL_SEND=yes`: **l'ok di Eugenio**, nessun invio reale parte senza. In produzione anche `OPEN_REGISTRATION_COUNTRIES=39`; i proxy davanti all’API sono due (Cloudflare e `cloudflared`) e `deploy/compose.production.yml` parte già da `OPEN_REGISTRATION_PROXY_HOPS=2`. Dettagli in REGISTRAZIONE-APERTA-API.md; accensione sul server in [PRODUZIONE.md](PRODUZIONE.md#registrazione-aperta-con-il-telefono).
 4. **Realm SSO** (Keycloak): vedi sotto. Senza questo passo `verify` e `resume` rispondono 503.
 
 ### Realm SSO: cosa configurare in produzione
 Provato su Keycloak **26.3.3** pulito (esito in «Collaudo su Keycloak» più sotto).
+In produzione lo script non va copiato: è nell’immagine `bootstrap` (vedi [PRODUZIONE.md](PRODUZIONE.md#registrazione-aperta-con-il-telefono)).
+
 1. **Funzioni del server**: `KC_FEATURES=token-exchange:v1,admin-fine-grained-authz:v1`. Sono funzioni «in anteprima» di Keycloak e vanno fissate al *build* dell'immagine: già inserite in `infra/keycloak/Dockerfile.production` (e `Dockerfile` per lo sviluppo). **Serve ricostruire l'immagine e riavviare Keycloak** (al deploy approvato).
 2. **Permessi**: `node scripts/setup-open-registration-sso.mjs` (npm: `setup:open-registration-sso`), dopo `scripts/setup-admin.mjs`. Ripetibile. Fa quattro cose, tutte necessarie:
    - dichiara l'attributo `eulab_open_app` nel profilo utente (senza, Keycloak lo **scarta in silenzio**: l'identità sembra normale ma perde il legame con l'app);

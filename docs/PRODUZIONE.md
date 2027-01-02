@@ -22,6 +22,38 @@ La console di amministrazione di Keycloak (`/sso/admin/`) non è pubblica: Conne
 - Backup: ogni notte alle 03:30 ora italiana il timer `connect-backup` del server lancia `/srv/connect/deploy/scripts/backup.sh` (dump del database con lo schema Keycloak e profili WhatsApp) e tiene gli ultimi 2. Installazione, una volta: copiare `deploy/systemd/*` in `/etc/systemd/system/`, poi `systemctl daemon-reload && systemctl enable --now connect-backup.timer`. Prima di una migrazione che cambia dati: `systemctl start connect-backup.service`. Se il giro si ferma o le copie si accumulano lo dice il controllo di «Avviso sulle copie».
 - `.github/workflows/deploy.yml`: su `main` costruisce le immagini; il job `production` gira sul runner self-hosted `connect-production` dopo l'approvazione nell'environment `production`, ed è spento finché `CONNECT_DEPLOY_ENABLED` non vale `true`. Ritorno indietro: `workflow_dispatch` con il tag precedente (`/srv/connect/previous-tag`).
 
+## Registrazione aperta con il telefono
+
+Codici veri a numeri veri: si accende solo con il sì di Eugenio. Il compose passa all’API tutte le
+`OPEN_REGISTRATION_*` ([REGISTRAZIONE-APERTA-API.md](REGISTRAZIONE-APERTA-API.md)); **senza variabili è spenta** e
+`start` risponde 503.
+
+1. **Realm SSO**, una volta dopo il deploy (ripetibile, non manda niente, non tocca utenti veri):
+
+   ```sh
+   cd /srv/connect
+   CONNECT_IMAGE_TAG="$(cat current-tag)" docker compose -f deploy/compose.production.yml --env-file .env.production \
+     run --rm --no-deps bootstrap node open-registration-sso.mjs --verify
+   ```
+
+   Deve finire con «utente di prova cancellato». Senza questo passo `verify` e `resume` rispondono 503.
+2. **`/srv/connect/.env.production`** (id della sessione WhatsApp che manda i codici):
+
+   ```sh
+   OPEN_REGISTRATION_PROVIDER=whatsapp
+   OPEN_REGISTRATION_ALLOW_REAL_SEND=yes
+   OPEN_REGISTRATION_WHATSAPP_SESSION=<id della sessione>
+   OPEN_REGISTRATION_COUNTRIES=39
+   ```
+
+3. Rilanciare il deploy con il tag già installato (`deploy/scripts/deploy.sh <tag>`, o il workflow `deploy` con `tag`):
+   solo il contenitore `api` viene ricreato.
+4. Per ogni app: interruttore, funzioni apribili e **tetto giornaliero** (EULAB Admin → app → *Registrazione aperta*).
+   Il tetto limita i messaggi anche contro chi chiama l’API da fuori; `0` ferma i codici nuovi.
+
+**Spegnere:** togliere le variabili e rilanciare il deploy (nessun codice nuovo; chi è già registrato entra ancora), oppure
+spegnere l’interruttore dell’app (anche chi è già registrato resta fuori).
+
 ## Avviso sulle copie
 
 Il giro di copia tiene le ultime 2 copie: il limite è per numero, quindi se il giro si ferma le copie restano. `.github/workflows/backup-check.yml` lancia `deploy/scripts/check-backup.sh` sul runner `connect-production` due volte al giorno (05:17 e 17:17 UTC), senza dipendere dal timer `connect-backup` né dal deploy. Il giro fallisce, e GitHub manda la mail, se:
